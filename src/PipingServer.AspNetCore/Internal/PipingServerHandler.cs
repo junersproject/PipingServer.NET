@@ -5,10 +5,12 @@ using System.Globalization;
 using System.IO;
 using System.IO.Pipelines;
 using System.Linq;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging;
@@ -265,6 +267,8 @@ namespace PipingServer.AspNetCore.Internal
             }
             var slot = registration.Slot!;
             LogSenderConnected(path, receivers);
+            using var monitorCts = new CancellationTokenSource();
+            var monitor = MonitorDisconnectAsync(context, monitorCts.Token);
             context.Response.StatusCode = StatusCodes.Status200OK;
             context.Response.ContentType = "text/plain";
             context.Response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
@@ -307,6 +311,8 @@ namespace PipingServer.AspNetCore.Internal
                 // Receiver handlers announce on this response; do not return
                 // (and let Kestrel recycle the context) while they may write.
                 await slot.WaitPendingReceiverInfosAsync().ConfigureAwait(false);
+                monitorCts.Cancel();
+                await monitor.ConfigureAwait(false);
             }
         }
 
@@ -333,6 +339,8 @@ namespace PipingServer.AspNetCore.Internal
             }
             var slot = registration.Slot!;
             LogReceiverConnected(path, receivers);
+            using var monitorCts = new CancellationTokenSource();
+            var monitor = MonitorDisconnectAsync(context, monitorCts.Token);
             EstablishedPipe? pipe = null;
             try
             {
@@ -423,6 +431,46 @@ namespace PipingServer.AspNetCore.Internal
             finally
             {
                 slot.Ready.TrySetResult(false);
+                monitorCts.Cancel();
+                await monitor.ConfigureAwait(false);
+            }
+        }
+
+        // Kestrel does not reliably notice a client disconnect while the
+        // handler is idle (not reading the request body or writing the
+        // response), so RequestAborted can stay unfired while a sender is
+        // stalled. Poll the socket (when the host exposes it) and abort the
+        // context on close, which fires RequestAborted for the fan-out.
+        static async Task MonitorDisconnectAsync(HttpContext context, CancellationToken cancellationToken)
+        {
+            var socket = context.Features.Get<IConnectionSocketFeature>()?.Socket;
+            if (socket is null)
+                return;
+            try
+            {
+                while (!cancellationToken.IsCancellationRequested &&
+                       !context.RequestAborted.IsCancellationRequested)
+                {
+                    await Task.Delay(200, cancellationToken).ConfigureAwait(false);
+                    bool closed;
+                    try
+                    {
+                        closed = socket.Poll(0, SelectMode.SelectError) ||
+                            (socket.Poll(0, SelectMode.SelectRead) && socket.Available == 0);
+                    }
+                    catch (Exception)
+                    {
+                        closed = true;
+                    }
+                    if (closed)
+                    {
+                        context.Abort();
+                        return;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
             }
         }
 

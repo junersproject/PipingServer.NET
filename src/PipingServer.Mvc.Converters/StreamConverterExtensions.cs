@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,7 +14,7 @@ namespace PipingServer.Mvc.Converters
     public static class StreamConverterExtensions
     {
         public static Task<(IHeaderDictionary Headers, Stream Stream)> GetDataAsync(this IEnumerable<IStreamConverter> Converters, IFeatureCollection Features, CancellationToken Token = default, ILogger? Logger = null)
-            => GetDataAsync(Converters, Features.Get<IHttpRequestFeature>(), Token, Logger);
+            => GetDataAsync(Converters, Features.Get<IHttpRequestFeature>() ?? throw new InvalidOperationException("IHttpRequestFeature is not available."), Token, Logger);
 
         public static Task<(IHeaderDictionary Headers, Stream Stream)> GetDataAsync(this IEnumerable<IStreamConverter> Converters, IHttpRequestFeature Request, CancellationToken Token = default, ILogger? Logger = null)
             => GetDataAsync(Converters, Request.Headers, Request.Body, Token, Logger);

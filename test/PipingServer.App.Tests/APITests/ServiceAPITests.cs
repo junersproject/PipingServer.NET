@@ -2,8 +2,8 @@
 using System.Diagnostics;
 using System.Net.Http;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -18,17 +18,24 @@ namespace PipingServer.App.APITests
     public class ServiceAPITests : TestBase
     {
         IServiceProvider Provider = null!;
+        IHost Host = null!;
         [TestInitialize]
         public void Initialize()
         {
-            var builder = WebHost.CreateDefaultBuilder()
+            Host = new HostBuilder()
                 .ConfigureLogging(logging =>
                 {
                     if (!Debugger.IsAttached)
                         logging.ClearProviders();
                 })
-                .UseStartup<Startup>();
-            var server = new TestServer(builder);
+                .ConfigureWebHost(webBuilder =>
+                {
+                    webBuilder.UseTestServer();
+                    webBuilder.UseStartup<Startup>();
+                })
+                .Build();
+            Host.Start();
+            var server = Host.GetTestServer();
             var services = new ServiceCollection();
             services
                 .AddSingleton(server);
@@ -43,6 +50,7 @@ namespace PipingServer.App.APITests
         {
             if(Provider is IDisposable Disposable)
                 Disposable.Dispose();
+            Host?.Dispose();
         }
         [TestMethod, TestCategory("Example")]
         public async Task PutAndOneGetAsync()

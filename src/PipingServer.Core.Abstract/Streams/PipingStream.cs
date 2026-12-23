@@ -95,16 +95,13 @@ namespace PipingServer.Core.Streams
         event PipeFlushAsyncEventHandler? PipeFlushAsync;
         public override async Task FlushAsync(CancellationToken cancellationToken)
         {
-#pragma warning disable CS8600 // Null リテラルまたは Null の可能性がある値を Null 非許容型に変換しています。
-            Task[] Tasks = PipeFlushAsync?.GetInvocationList()
+            if (PipeFlushAsync is null)
+                return;
+            var Tasks = PipeFlushAsync.GetInvocationList()
                 .OfType<PipeFlushAsyncEventHandler>()
                 .Select(x => x.Invoke(cancellationToken))
-                .OfType<ValueTask>().Select(v => v.AsTask()).ToArray();
-#pragma warning restore CS8600 // Null リテラルまたは Null の可能性がある値を Null 非許容型に変換しています。
-            if (0 < (uint)Tasks!.Length)
-#pragma warning disable CS8604 // Null 参照引数の可能性があります。
-                await Task.WhenAll(Tasks);
-#pragma warning restore CS8604 // Null 参照引数の可能性があります。
+                .ToArray();
+            await Task.WhenAll(Tasks);
         }
         #endregion
         #region seek is not support
@@ -142,16 +139,15 @@ namespace PipingServer.Core.Streams
         event PipeWriteAsyncEventHandler? PipeWriteAsync;
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-#pragma warning disable CS8600 // Null リテラルまたは Null の可能性がある値を Null 非許容型に変換しています。
-            Task[] Tasks = PipeWriteAsync?.GetInvocationList()
+            if (PipeWriteAsync is null)
+                return;
+            // Await every receiver: the slowest receiver applies backpressure to the sender,
+            // so the body is streamed through instead of being buffered as a whole.
+            var Tasks = PipeWriteAsync.GetInvocationList()
                 .OfType<PipeWriteAsyncEventHandler>()
-                .Select(x => x.Invoke(buffer, cancellationToken))
-                .OfType<ValueTask>().Select(v => v.AsTask()).ToArray();
-#pragma warning restore CS8600 // Null リテラルまたは Null の可能性がある値を Null 非許容型に変換しています。
-            if (0 < (uint)Tasks!.Length)
-#pragma warning disable CS8604 // Null 参照引数の可能性があります。
-                await Task.WhenAll(Tasks);
-#pragma warning restore CS8604 // Null 参照引数の可能性があります。
+                .Select(x => x.Invoke(buffer, cancellationToken).AsTask())
+                .ToArray();
+            await Task.WhenAll(Tasks);
         }
         public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => await WriteAsync(buffer.AsMemory().Slice(offset, count), cancellationToken);
         public override void WriteByte(byte value) => PipeWriteByte?.Invoke(value);

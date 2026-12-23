@@ -31,7 +31,7 @@ namespace PipingServer.Core.Streams.Tests
 
             Stream.Complete();
             var WriteMessage2 = "HI!";
-            Assert.ThrowsException<InvalidOperationException>(() => Stream.Write(Encoding.GetBytes(WriteMessage2)));
+            Assert.ThrowsExactly<InvalidOperationException>(() => Stream.Write(Encoding.GetBytes(WriteMessage2)));
         }
 
         [TestMethod]
@@ -54,7 +54,7 @@ namespace PipingServer.Core.Streams.Tests
             Assert.IsTrue(Stream.CanRead);
             Assert.IsFalse(Stream.CanWrite);
             var WriteMessage2 = "HI!";
-            await Assert.ThrowsExceptionAsync<InvalidOperationException>(async () => await Stream.WriteAsync(Encoding.GetBytes(WriteMessage2)));
+            await Assert.ThrowsExactlyAsync<InvalidOperationException>(async () => await Stream.WriteAsync(Encoding.GetBytes(WriteMessage2)));
         }
 
         [TestMethod]
@@ -112,14 +112,14 @@ namespace PipingServer.Core.Streams.Tests
         {
             using var Stream = new PipelineStream();
             Assert.IsFalse(Stream.CanSeek);
-            Assert.ThrowsException<NotSupportedException>(() => Stream.Seek(0, SeekOrigin.Begin));
+            Assert.ThrowsExactly<NotSupportedException>(() => Stream.Seek(0, SeekOrigin.Begin));
         }
 
         [TestMethod]
         public void SetLengthTest()
         {
             using var Stream = new PipelineStream();
-            Assert.ThrowsException<NotSupportedException>(() => Stream.SetLength(0));
+            Assert.ThrowsExactly<NotSupportedException>(() => Stream.SetLength(0));
         }
         [TestMethod]
         public void WriteTest()
@@ -139,7 +139,7 @@ namespace PipingServer.Core.Streams.Tests
             stream.Write(data.AsSpan());
             stream.Complete();
             Assert.AreEqual(false, stream.CanWrite);
-            Assert.ThrowsException<InvalidOperationException>(() => stream.Write(data.AsSpan()));
+            Assert.ThrowsExactly<InvalidOperationException>(() => stream.Write(data.AsSpan()));
         }
         [TestMethod]
         public async Task WriteAsyncTestAsync()
@@ -164,7 +164,7 @@ namespace PipingServer.Core.Streams.Tests
             await stream.CompleteAsync();
             Assert.AreEqual(false, stream.CanWrite);
             using (var TokenSource = new CancellationTokenSource(Time))
-                await Assert.ThrowsExceptionAsync<InvalidOperationException>(
+                await Assert.ThrowsExactlyAsync<InvalidOperationException>(
                     async () => await stream.WriteAsync(data, TokenSource.Token));
         }
         [TestMethod, TestCategory("ShortTime")]
@@ -174,8 +174,8 @@ namespace PipingServer.Core.Streams.Tests
             var Time = TimeSpan.FromMilliseconds(10);
             using var stream = new PipelineStream();
             using var TokenSource = CreateTokenSource(Time);
-            await Assert.ThrowsExceptionAsync<OperationCanceledException>(
-                async () => await stream.ReadAsync(buffer.AsMemory(), TokenSource.Token));
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+                async () => await stream.ReadExactlyAsync(buffer.AsMemory(), TokenSource.Token));
         }
         [TestMethod, TestCategory("ShortTime")]
         public async Task StartReadAsyncTest1Async()
@@ -192,8 +192,8 @@ namespace PipingServer.Core.Streams.Tests
             ReadBytes = await stream.ReadAsync(buffer);
             Assert.AreEqual(buffer.Length, ReadBytes);
             using (var TokenSource = new CancellationTokenSource(Time))
-                await Assert.ThrowsExceptionAsync<OperationCanceledException>(
-                    async () => await stream.ReadAsync(buffer, TokenSource.Token));
+                await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+                    async () => await stream.ReadExactlyAsync(buffer, TokenSource.Token));
             await stream.WriteAsync(data);
             Assert.AreEqual(buffer.Length, ReadBytes);
             ReadBytes = await stream.ReadAsync(buffer);
@@ -206,7 +206,7 @@ namespace PipingServer.Core.Streams.Tests
             var Time = TimeSpan.FromMilliseconds(10);
             using var stream = new PipelineStream();
             using var TokenSource = CreateTokenSource(Time);
-            await Assert.ThrowsExceptionAsync<OperationCanceledException>(
+            await Assert.ThrowsExactlyAsync<OperationCanceledException>(
                 () => stream.ReadAsync(buffer, 0, buffer.Length, TokenSource.Token));
         }
         [TestMethod, TestCategory("ShortTime")]
@@ -224,7 +224,7 @@ namespace PipingServer.Core.Streams.Tests
             ReadBytes = await stream.ReadAsync(buffer, 0, buffer.Length);
             Assert.AreEqual(buffer.Length, ReadBytes);
             using (var TokenSource = new CancellationTokenSource(Time))
-                await Assert.ThrowsExceptionAsync<OperationCanceledException>(
+                await Assert.ThrowsExactlyAsync<OperationCanceledException>(
                     () => stream.ReadAsync(buffer, 0, buffer.Length, TokenSource.Token));
             await stream.WriteAsync(data, 0, data.Length);
             Assert.AreEqual(buffer.Length, ReadBytes);

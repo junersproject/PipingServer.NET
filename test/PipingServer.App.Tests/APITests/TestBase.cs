@@ -48,20 +48,20 @@ namespace PipingServer.App.APITests
             var FileData = Encoding.UTF8.GetBytes(message);
             await PostAndGetMultipartTestFileSimpleAsync(Client, SendUri, FileName, MediaType, FileData, Token);
         }
-        [Description("piping-server の /version を取得する")]
+        /// <summary>piping-server の /version を取得する</summary>
         protected async Task _GetVersionAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
             var Version = await Client.GetVersionAsync(Token);
             Trace.WriteLine(Version);
         }
 
-        [Description("piping-server の ルート(トップページ) を取得する")]
+        /// <summary>piping-server の ルート(トップページ) を取得する</summary>
         protected async Task _GetRootAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
             var BodyText = await Client.GetRootPageAsync(Token);
             Trace.WriteLine(BodyText);
         }
-        [Description("piping-server の /help の取得を試みる。")]
+        /// <summary>piping-server の /help の取得を試みる。</summary>
         protected async Task GetHelpAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
             var BodyText = await Client.GetHelpAsync(Token);

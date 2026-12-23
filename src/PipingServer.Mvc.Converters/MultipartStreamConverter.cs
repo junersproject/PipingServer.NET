@@ -18,7 +18,7 @@ namespace PipingServer.Mvc.Converters
         public MultipartStreamConverter(IOptions<MultipartStreamConverterOption> Options) => Option = Options.Value;
         const string MultipartMimeTypeStart = "multipart/form-data";
         const string ContentTypeHeaderName = "Content-Type";
-        bool IsMultipartContentType(string contentType)
+        bool IsMultipartContentType(string? contentType)
         {
             return !string.IsNullOrEmpty(contentType)
                    && contentType.IndexOf(MultipartMimeTypeStart, StringComparison.OrdinalIgnoreCase) >= 0;
@@ -28,7 +28,7 @@ namespace PipingServer.Mvc.Converters
             var boundary = HeaderUtilities.RemoveQuotes(contentType.Boundary);
             if (StringSegment.IsNullOrEmpty(boundary))
                 throw new InvalidDataException(MissingContentTypeBoundary);
-            return boundary.Value;
+            return boundary.Value ?? throw new InvalidDataException(MissingContentTypeBoundary);
         }
         public bool IsUse<IHeaderDictionary>(IDictionary<string, StringValues> Headers)
             where IHeaderDictionary : IDictionary<string, StringValues>
@@ -45,7 +45,7 @@ namespace PipingServer.Mvc.Converters
             if (!Body.CanRead)
                 throw new ArgumentException(NotReadableStream);
             var ContentType = Headers[ContentTypeHeaderName];
-            var boundary = GetBoundary(MediaTypeHeaderValue.Parse((string)ContentType));
+            var boundary = GetBoundary(MediaTypeHeaderValue.Parse(ContentType.ToString()));
             var reader = new MultipartReader(boundary, Body, Option.BufferSize)
             {
                 BodyLengthLimit = Option.BodyLengthLimit,
@@ -55,8 +55,9 @@ namespace PipingServer.Mvc.Converters
             if ((await reader.ReadNextSectionAsync(Token)) is MultipartSection section)
             {
                 Headers.Clear();
-                foreach (var h in section.Headers)
-                    Headers.Add(h.Key, h.Value);
+                if (section.Headers is not null)
+                    foreach (var h in section.Headers)
+                        Headers.Add(h.Key, h.Value);
                 return (Headers, section.Body);
             }
             throw new InvalidOperationException(NoDataStream);

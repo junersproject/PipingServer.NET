@@ -122,7 +122,7 @@ namespace PipingServer.Mvc.Pipe
             var Response = HttpContext.Response;
             Response.StatusCode = 200;
             foreach (var kv in DefaultOptions)
-                Response.Headers.Add(kv.Key, kv.Value);
+                Response.Headers[kv.Key] = kv.Value;
             if (Option.EnableContentOfHeadMethod)
                 Response.Headers["Access-Control-Max-Age"] = "-1";
             return new EmptyResult();
@@ -135,9 +135,9 @@ namespace PipingServer.Mvc.Pipe
                 return Options();
             var AccessControlAllowMethods = await Store.GetOptionMethodsAsync(Key, Token);
             var Headers = HttpContext.Response.Headers;
-            Headers.Add("Access-Control-Allow-Origin", "*");
-            Headers.Add("Access-Control-Allow-Methods", string.Join(", ", AccessControlAllowMethods));
-            Headers.Add("Access-Control-Max-Age", "-1");
+            Headers["Access-Control-Allow-Origin"] = "*";
+            Headers["Access-Control-Allow-Methods"] = string.Join(", ", AccessControlAllowMethods);
+            Headers["Access-Control-Max-Age"] = "-1";
             throw new NotImplementedException();
         }
 

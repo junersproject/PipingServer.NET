@@ -7,7 +7,7 @@ namespace PipingServer.Core.Internal
     {
         public static IDisposable? LogScope(this ILogger? Logger, LogLevel LogLevel, string Prefix = "", string Start = "START", string Stop = "STOP", string Error = "ERROR")
         {
-            if (Logger == null || Logger.IsEnabled(LogLevel))
+            if (Logger == null || !Logger.IsEnabled(LogLevel))
                 return null;
             var Stoped = Disposable.Create(() => Logger.LogDebug(Prefix + Stop));
             try

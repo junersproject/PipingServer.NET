@@ -42,7 +42,7 @@ namespace PipingServer.Core.Pipes
         {
             Token.ThrowIfCancellationRequested();
             using var finallyremove = Disposable.Create(() => _ = Current.TryRemoveAsync());
-            using var l = Logger?.LogDebugScope(nameof(ConnectionAsync));
+            using var l = Logger.LogDebugScope(nameof(ConnectionAsync));
             SetSenderCompletableStream(CompletableStream);
             var SetHeaderTask = SetHeadersAsync(DataTask, Token);
             await SendMessageAsync(CompletableStream.Stream, string.Format(WaitingForRequestedReceiversCountReceivers, Current.Key.Receivers), Token);
@@ -62,7 +62,7 @@ namespace PipingServer.Core.Pipes
         }
         async Task SetSenderAsync(Task<(IHeaderDictionary Headers, Stream Stream)> DataTask, IPipelineStreamResult CompletableStream, CancellationToken Token)
         {
-            using var l = Logger?.LogDebugScope(nameof(SetSenderAsync));
+            using var l = Logger.LogDebugScope(nameof(SetSenderAsync));
             try
             {
                 using var s = Disposable.Create(() => CompletableStream.Stream.Complete());
@@ -80,7 +80,7 @@ namespace PipingServer.Core.Pipes
         }
         void LoggingHeader(IHeaderDictionary Headers)
         {
-            if (Logger?.IsEnabled(LogLevel.Information) ?? false)
+            if (Logger.IsEnabled(LogLevel.Information))
             {
                 foreach (var header in Headers)
                     Logger.LogInformation($"SENDER HEADER: {header.Key}: {header.Value}");

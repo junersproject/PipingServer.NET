@@ -107,22 +107,37 @@ namespace PipingServer.AspNetCore.Tests
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
             using var source = TestUtil.Timeout();
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var sender = Task.Run(async () =>
+            // Raw sender socket: HttpClient does not surface the final
+            // response while its upload is still gated, so observe the
+            // sender response directly. The second chunk is never sent;
+            // the response must still end once every receiver is gone.
+            using var senderTcp = new TcpClient();
+            await senderTcp.ConnectAsync(app.BaseAddress!.Host, app.BaseAddress.Port, source.Token);
+            await using var senderStream = senderTcp.GetStream();
+            var senderHead = Encoding.ASCII.GetBytes(
+                "PUT /abort-all HTTP/1.1\r\n" +
+                $"Host: {app.BaseAddress.Authority}\r\n" +
+                "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n" +
+                "6\r\nfirst-\r\n");
+            await senderStream.WriteAsync(senderHead, source.Token);
+            var senderReceived = new StringBuilder();
+            var senderReader = Task.Run(async () =>
             {
-                using var request = new HttpRequestMessage(HttpMethod.Put, "/abort-all");
-                request.Content = new GatedContent("first-", "second", gate.Task);
-                using var response = await app.Client.SendAsync(
-                    request, HttpCompletionOption.ResponseHeadersRead, source.Token);
-                return await TestUtil.ReadStringAsync(response, source.Token);
+                var buffer = new byte[1024];
+                while (!senderReceived.ToString().Contains(
+                           "All receiver(s) was/were aborted halfway.", StringComparison.Ordinal))
+                {
+                    var read = await senderStream.ReadAsync(buffer, source.Token);
+                    if (read == 0)
+                        break;
+                    senderReceived.Append(Encoding.ASCII.GetString(buffer, 0, read));
+                }
+                return senderReceived.ToString();
             }, source.Token);
             await RawReceiverAbortAfterFirstChunkAsync(app.BaseAddress!, "/abort-all", source.Token);
-            // Sender is still gated, yet its response must end: every
-            // receiver is gone.
-            var senderBody = await sender;
+            var senderBody = await senderReader;
             StringAssert.Contains(senderBody, "[INFO] A receiver aborted.\n");
             StringAssert.Contains(senderBody, "[INFO] All receiver(s) was/were aborted halfway.\n");
-            gate.TrySetResult();
         }
 
         [TestMethod]

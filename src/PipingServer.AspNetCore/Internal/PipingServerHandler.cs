@@ -441,7 +441,7 @@ namespace PipingServer.AspNetCore.Internal
         // response), so RequestAborted can stay unfired while a sender is
         // stalled. Poll the socket (when the host exposes it) and abort the
         // context on close, which fires RequestAborted for the fan-out.
-        static async Task MonitorDisconnectAsync(HttpContext context, CancellationToken cancellationToken)
+        async Task MonitorDisconnectAsync(HttpContext context, CancellationToken cancellationToken)
         {
             var socket = context.Features.Get<IConnectionSocketFeature>()?.Socket;
             if (socket is null)

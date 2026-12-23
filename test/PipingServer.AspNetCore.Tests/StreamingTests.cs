@@ -2,6 +2,7 @@
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,6 +19,30 @@ namespace PipingServer.AspNetCore.Tests
             var buffer = new byte[count];
             await stream.ReadExactlyAsync(buffer, token);
             return Encoding.UTF8.GetString(buffer);
+        }
+
+        // A receiver over a raw socket: closing it really closes the
+        // connection (HttpClient may drain the body to reuse it, which
+        // would hide the abort from the server).
+        static async Task RawReceiverAbortAfterFirstChunkAsync(
+            Uri baseAddress, string path, CancellationToken token)
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(baseAddress.Host, baseAddress.Port, token);
+            await using var stream = tcp.GetStream();
+            var request = Encoding.ASCII.GetBytes(
+                $"GET {path} HTTP/1.1\r\nHost: {baseAddress.Authority}\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(request, token);
+            var received = new StringBuilder();
+            var buffer = new byte[1024];
+            while (!received.ToString().Contains("first-", StringComparison.Ordinal))
+            {
+                var read = await stream.ReadAsync(buffer, token);
+                Assert.IsTrue(read > 0, "connection closed before first chunk");
+                received.Append(Encoding.ASCII.GetString(buffer, 0, read));
+            }
+            tcp.Client.LingerState = new LingerOption(true, 0);
+            tcp.Close();
         }
 
         [TestMethod]
@@ -60,19 +85,8 @@ namespace PipingServer.AspNetCore.Tests
                     request, HttpCompletionOption.ResponseHeadersRead, source.Token);
                 return await TestUtil.ReadStringAsync(response, source.Token);
             }, source.Token);
-            using var abortSource = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
-            var aborting = Task.Run(async () =>
-            {
-                // Connection: close so disposing really closes the socket
-                // instead of HttpClient draining the body for reuse.
-                using var request = new HttpRequestMessage(HttpMethod.Get, "/abort-one?n=2");
-                request.Headers.ConnectionClose = true;
-                using var response = await app.Client.SendAsync(
-                    request, HttpCompletionOption.ResponseHeadersRead, abortSource.Token);
-                await using var stream = await response.Content.ReadAsStreamAsync(abortSource.Token);
-                Assert.AreEqual("first-", await ReadExactlyStringAsync(stream, 6, abortSource.Token));
-                abortSource.Cancel();
-            }, source.Token);
+            var aborting = RawReceiverAbortAfterFirstChunkAsync(
+                app.BaseAddress!, "/abort-one?n=2", source.Token);
             using var survivorResponse = await app.Client.GetAsync(
                 "/abort-one?n=2", HttpCompletionOption.ResponseHeadersRead, source.Token);
             await using var survivorStream =
@@ -102,16 +116,7 @@ namespace PipingServer.AspNetCore.Tests
                     request, HttpCompletionOption.ResponseHeadersRead, source.Token);
                 return await TestUtil.ReadStringAsync(response, source.Token);
             }, source.Token);
-            using var abortSource = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
-            using var abortRequest = new HttpRequestMessage(HttpMethod.Get, "/abort-all");
-            abortRequest.Headers.ConnectionClose = true;
-            using (var response = await app.Client.SendAsync(
-                abortRequest, HttpCompletionOption.ResponseHeadersRead, abortSource.Token))
-            {
-                await using var stream = await response.Content.ReadAsStreamAsync(abortSource.Token);
-                Assert.AreEqual("first-", await ReadExactlyStringAsync(stream, 6, abortSource.Token));
-                abortSource.Cancel();
-            }
+            await RawReceiverAbortAfterFirstChunkAsync(app.BaseAddress!, "/abort-all", source.Token);
             // Sender is still gated, yet its response must end: every
             // receiver is gone.
             var senderBody = await sender;

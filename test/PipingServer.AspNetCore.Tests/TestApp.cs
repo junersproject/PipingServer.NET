@@ -26,6 +26,7 @@ namespace PipingServer.AspNetCore.Tests
         }
 
         public HttpClient Client { get; }
+        public Uri? BaseAddress => Client.BaseAddress;
 
         public static async Task<TestApp> CreateAsync(
             string? pattern = null,

@@ -38,6 +38,8 @@ namespace PipingServer.Mvc.Pipe
         {
             if (GetValidateResult() is IActionResult ErrorResult)
                 return ErrorResult;
+            if (HttpContext.Request.Headers.ContainsKey("Content-Range"))
+                return BadRequest($"[ERROR] Content-Range is not supported for now in {HttpContext.Request.Method}\n");
             var Token = HttpContext.RequestAborted;
             try
             {
@@ -69,6 +71,8 @@ namespace PipingServer.Mvc.Pipe
         {
             if (GetValidateResult() is IActionResult ErrorResult)
                 return ErrorResult;
+            if (HttpContext.Request.Headers.TryGetValue("Service-Worker", out var serviceWorker) && serviceWorker == "script")
+                return BadRequest("[ERROR] Service Worker registration is rejected.\n");
             var Token = HttpContext.RequestAborted;
             try
             {
@@ -113,32 +117,24 @@ namespace PipingServer.Mvc.Pipe
         {
             { "Access-Control-Allow-Origin", "*" },
             { "Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, OPTIONS" },
-            { "Access-Control-Allow-Headers", "Content-Type, Content-Disposition" },
+            { "Access-Control-Allow-Headers", "Content-Type, Content-Disposition, X-Piping" },
+            // Expose "Access-Control-Allow-Headers" for Web browser detecting X-Piping feature
+            { "Access-Control-Expose-Headers", "Access-Control-Allow-Headers" },
             { "Access-Control-Max-Age", "86400" },
         };
         [HttpOptions("/")]
+        [HttpOptions("/{**Path}")]
         public IActionResult Options()
         {
             var Response = HttpContext.Response;
             Response.StatusCode = 200;
             foreach (var kv in DefaultOptions)
                 Response.Headers[kv.Key] = kv.Value;
-            if (Option.EnableContentOfHeadMethod)
-                Response.Headers["Access-Control-Max-Age"] = "-1";
+            // Private Network Access preflights
+            if (HttpContext.Request.Headers.TryGetValue("Access-Control-Request-Private-Network", out var privateNetwork) && privateNetwork == "true")
+                Response.Headers["Access-Control-Allow-Private-Network"] = "true";
+            Response.ContentLength = 0;
             return new EmptyResult();
-        }
-        [HttpOptions("/{**Path}")]
-        public async ValueTask<IActionResult> Options([ModelBinder(typeof(RequestKeyBinder))] RequestKey Key)
-        {
-            var Token = HttpContext.RequestAborted;
-            if (Option.EnableContentOfHeadMethod)
-                return Options();
-            var AccessControlAllowMethods = await Store.GetOptionMethodsAsync(Key, Token);
-            var Headers = HttpContext.Response.Headers;
-            Headers["Access-Control-Allow-Origin"] = "*";
-            Headers["Access-Control-Allow-Methods"] = string.Join(", ", AccessControlAllowMethods);
-            Headers["Access-Control-Max-Age"] = "-1";
-            throw new NotImplementedException();
         }
 
         const string BadRequestMimeTypeFormat = "text/plain; charset={0}";

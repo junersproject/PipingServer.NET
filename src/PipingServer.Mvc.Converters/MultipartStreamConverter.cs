@@ -54,7 +54,11 @@ namespace PipingServer.Mvc.Converters
             };
             if ((await reader.ReadNextSectionAsync(Token)) is MultipartSection section)
             {
+                // X-Piping is specified on the outer request, not on the part.
+                var hasXPiping = Headers.TryGetValue("X-Piping", out var xPiping);
                 Headers.Clear();
+                if (hasXPiping)
+                    Headers["X-Piping"] = xPiping;
                 if (section.Headers is not null)
                     foreach (var h in section.Headers)
                         Headers.Add(h.Key, h.Value);

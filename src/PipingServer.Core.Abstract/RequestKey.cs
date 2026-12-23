@@ -21,11 +21,21 @@ namespace PipingServer.Core
         public readonly int Receivers;
         public RequestKey(string Path, IQueryCollection Query)
         {
-            this.Path = (Path).ToLower();
+            // Paths are case-sensitive, as in upstream piping-server.
+            this.Path = Path;
             this.Query = Query;
-            Receivers = Query.TryGetValue("n", out var _n) && int.TryParse(_n, out var __n) ? __n : 1;
+            if (Query.TryGetValue("n", out var _n))
+            {
+                if (!int.TryParse(_n, out var __n))
+                    throw new InvalidOperationException("Invalid \"n\" query parameter");
+                Receivers = __n;
+            }
+            else
+            {
+                Receivers = 1;
+            }
             if (Receivers <= 0)
-                throw new InvalidOperationException($"n should > 0, but n = ${Receivers}.");
+                throw new InvalidOperationException($"n should > 0, but n = {Receivers}.");
         }
         public override int GetHashCode() => Path.GetHashCode();
         public override bool Equals(object? obj) => obj is RequestKey other && other.Path == Path;

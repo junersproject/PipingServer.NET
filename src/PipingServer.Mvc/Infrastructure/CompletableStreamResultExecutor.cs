@@ -22,6 +22,9 @@ namespace PipingServer.Mvc.Infrastructure
             "content-disposition",
             "access-control-allow-origin",
             "access-control-expose-headers",
+            "x-piping",
+            "x-content-type-options",
+            "x-robots-tag",
         };
         public CompletableStreamResultExecutor(ILogger<CompletableStreamResultExecutor> logger)
         {
@@ -43,9 +46,22 @@ namespace PipingServer.Mvc.Infrastructure
                 foreach (var kv in Headers.ToList())
                     if (AllowHeaders.Contains(kv.Key.ToLower()))
                     {
-                        Response.Headers[kv.Key] = kv.Value;
+                        Response.Headers[kv.Key] = RewriteContentType(kv.Key, kv.Value);
                         logger.LogInformation($"{Result.PipeType} SET HEADER: {kv.Key}: {kv.Value}");
                     }
+        }
+        // Upstream piping-server rewrites text/html to text/plain so transferred
+        // HTML is not rendered in the receiver's browser.
+        static Microsoft.Extensions.Primitives.StringValues RewriteContentType(string Key, Microsoft.Extensions.Primitives.StringValues Value)
+        {
+            if (!string.Equals(Key, "content-type", StringComparison.OrdinalIgnoreCase))
+                return Value;
+            var text = Value.ToString();
+            var semicolon = text.IndexOf(';');
+            var mime = (semicolon >= 0 ? text.Substring(0, semicolon) : text).Trim();
+            if (!string.Equals(mime, "text/html", StringComparison.OrdinalIgnoreCase))
+                return Value;
+            return "text/plain" + (semicolon >= 0 ? text.Substring(semicolon) : string.Empty);
         }
         public async Task ExecuteAsync(ActionContext context, PipelineStreamResult result)
         {

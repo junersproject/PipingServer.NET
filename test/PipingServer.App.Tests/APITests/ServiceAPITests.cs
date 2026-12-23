@@ -15,7 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace PipingServer.App.APITests
 {
     [TestClass]
-    public class ServiceAPITests : TestBase
+    public partial class ServiceAPITests : TestBase
     {
         IServiceProvider Provider = null!;
         IHost Host = null!;

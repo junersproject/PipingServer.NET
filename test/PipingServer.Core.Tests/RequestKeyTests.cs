@@ -16,9 +16,9 @@ namespace PipingServer.Core.Tests
                 {
                     (PathString)"/PutAndOneGetTest",
                     new QueryCollection(),
-                    (PathString)"/putandonegettest",
+                    (PathString)"/PutAndOneGetTest",
                     1,
-                    "/putandonegettest",
+                    "/PutAndOneGetTest",
                 };
                 yield return new object[]
                 {
@@ -41,6 +41,19 @@ namespace PipingServer.Core.Tests
                     "/hoge/fuga"
                 };
             }
+        }
+        [TestMethod, TestCategory("ShortTime")]
+        public void RequestKeyInvalidNTest()
+        {
+            var query = new QueryCollection(new Dictionary<string, StringValues> { { "n", "abc" } });
+            Assert.ThrowsExactly<System.InvalidOperationException>(() => new RequestKey("/test", query));
+        }
+        [TestMethod, TestCategory("ShortTime")]
+        public void RequestKeyNonPositiveNTest()
+        {
+            var query = new QueryCollection(new Dictionary<string, StringValues> { { "n", "0" } });
+            var e = Assert.ThrowsExactly<System.InvalidOperationException>(() => new RequestKey("/test", query));
+            Assert.AreEqual("n should > 0, but n = 0.", e.Message);
         }
         [TestMethod, TestCategory("ShortTime"), DynamicData(nameof(RequestKeyTest1Data))]
         public void RequestKeyTest1(PathString path, IQueryCollection query, PathString ExpectedLocalPath, int ExpectedReceivers, string ExpectToString)

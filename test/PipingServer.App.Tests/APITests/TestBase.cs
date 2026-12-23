@@ -74,8 +74,11 @@ namespace PipingServer.App.APITests
         }
         protected async Task _PostRootAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
-            var BodyText = await Client.GetTextAsync("/", HttpMethod.Post, Token);
-            Trace.WriteLine(BodyText);
+            // "/" is a reserved path in upstream piping-server: sending to it is a 400 error.
+            var e = await Assert.ThrowsExactlyAsync<SimpleHttpResponseException>(
+                async () => await Client.GetTextAsync("/", HttpMethod.Post, Token));
+            Assert.AreEqual(HttpStatusCode.BadRequest, e.StatusCode);
+            Trace.WriteLine(e.Message);
         }
         /// <summary>
         /// リモート名の解決に失敗

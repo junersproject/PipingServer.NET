@@ -40,7 +40,7 @@ namespace PipingServer.Client
         }
 
         public async Task<string> GetVersionAsync(CancellationToken Token = default)
-            => await GetTextAsync("/version", HttpMethod.Get, Token);
+            => (await GetTextAsync("/version", HttpMethod.Get, Token)).Trim();
         public async Task<string> GetHelpAsync(CancellationToken Token = default)
             => await GetTextAsync("/help", HttpMethod.Get, Token);
         public async Task<string> GetRootPageAsync(CancellationToken Token = default)

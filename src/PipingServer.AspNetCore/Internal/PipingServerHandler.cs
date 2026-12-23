@@ -871,25 +871,25 @@ namespace PipingServer.AspNetCore.Internal
             return segments.ToArray();
         }
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Sender connected: path='{Path}', receivers={Receivers}")]
+        [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "Sender connected: path='{Path}', receivers={Receivers}")]
         partial void LogSenderConnected(string path, int receivers);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Receiver connected: path='{Path}', receivers={Receivers}")]
+        [LoggerMessage(EventId = 2, Level = LogLevel.Information, Message = "Receiver connected: path='{Path}', receivers={Receivers}")]
         partial void LogReceiverConnected(string path, int receivers);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Established: path='{Path}', receivers={Receivers}")]
+        [LoggerMessage(EventId = 3, Level = LogLevel.Information, Message = "Established: path='{Path}', receivers={Receivers}")]
         partial void LogEstablished(string path, int receivers);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Receiver aborted: path='{Path}'")]
+        [LoggerMessage(EventId = 4, Level = LogLevel.Information, Message = "Receiver aborted: path='{Path}'")]
         partial void LogReceiverAborted(string path);
 
-        [LoggerMessage(Level = LogLevel.Information, Message = "Transfer completed: path='{Path}'")]
+        [LoggerMessage(EventId = 5, Level = LogLevel.Information, Message = "Transfer completed: path='{Path}'")]
         partial void LogTransferCompleted(string path);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Transfer failed: path='{Path}'")]
+        [LoggerMessage(EventId = 6, Level = LogLevel.Warning, Message = "Transfer failed: path='{Path}'")]
         partial void LogTransferFailed(Exception exception, string path);
 
-        [LoggerMessage(Level = LogLevel.Warning, Message = "Multipart parse failed")]
+        [LoggerMessage(EventId = 7, Level = LogLevel.Warning, Message = "Multipart parse failed")]
         partial void LogMultipartFailed(Exception exception);
     }
 }

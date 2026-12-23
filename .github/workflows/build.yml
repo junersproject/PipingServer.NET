@@ -17,9 +17,8 @@ env:
   DOTNET_NOLOGO: true
 
 # NOTE: Publishing (NuGet / GitHub Packages) is intentionally not part of
-# this workflow. Package IDs, owner and the publish method (trusted
-# publishing etc.) are still to be decided; the old publish jobs were
-# removed instead of being carried over half-modernized.
+# this workflow yet. Packages are packed and uploaded as artifacts only;
+# the publish method (trusted publishing etc.) is still to be decided.
 
 jobs:
   build:
@@ -40,13 +39,17 @@ jobs:
       - name: Build
         run: dotnet build -c Release --no-restore
       - name: Test
-        # External tests talk to live piping servers and are excluded.
-        run: dotnet test -c Release --no-build --filter "TestCategory!=External"
+        run: dotnet test -c Release --no-build
+      - name: Tool smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          dotnet src/dotnet-piping-server/bin/Release/net10.0/dotnet-piping-server.dll --version
+          dotnet src/dotnet-piping-server/bin/Release/net10.0/dotnet-piping-server.dll --help
       - name: Pack
         if: matrix.os == 'ubuntu-latest'
         # run_number (per-repository sequence), not run_id: run_id exceeds
         # Int32.MaxValue and NuGet rejects it as a version component.
-        run: dotnet pack -c Release --no-restore --include-symbols -p:PackageVersion=0.0.${{ github.run_number }}-alpha --output artifacts/nupkg
+        run: dotnet pack -c Release --no-restore --include-symbols -p:PackageVersion=1.0.0-alpha.${{ github.run_number }} --output artifacts/nupkg
       - name: Upload nupkg artifact
         if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v7

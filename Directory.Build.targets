@@ -2,7 +2,6 @@
   <!-- Central package versions. Only packages referenced by a project are listed here. -->
   <ItemGroup>
     <PackageReference Update="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
-    <PackageReference Update="Microsoft.Extensions.Http" Version="10.0.16" />
     <PackageReference Update="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Update="MSTest.TestAdapter" Version="4.5.3" />
     <PackageReference Update="MSTest.TestFramework" Version="4.5.3" />

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>PipingServer.AspNetCore</PackageId>
+    <Description>Streaming data transfer over HTTP/HTTPS for ASP.NET Core: a .NET implementation of piping-server. AddPipingServer/MapPipingServer endpoints stream a sender body to receivers on the same path without storing it.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="PipingServer.AspNetCore.Tests" />
+  </ItemGroup>
+</Project>

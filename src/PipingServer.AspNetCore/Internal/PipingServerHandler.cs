@@ -1,0 +1,661 @@
+﻿using System;
+using System.Buffers;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Pipelines;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
+
+namespace PipingServer.AspNetCore.Internal
+{
+    /// <summary>
+    /// Dispatches reserved paths and pipe paths, drives the rendezvous and
+    /// the sender-to-receivers fan-out. Behavior follows upstream
+    /// nwtgck/piping-server unless noted.
+    /// </summary>
+    internal sealed partial class PipingServerHandler
+    {
+        static readonly HashSet<string> ReservedPaths = new(StringComparer.Ordinal)
+        {
+            "/", "/noscript", "/version", "/help", "/favicon.ico", "/robots.txt",
+        };
+
+        readonly RendezvousStore store;
+        readonly PipingServerOptions options;
+        readonly ILogger<PipingServerHandler> logger;
+
+        public PipingServerHandler(
+            RendezvousStore store,
+            IOptions<PipingServerOptions> options,
+            ILogger<PipingServerHandler> logger)
+        {
+            this.store = store;
+            this.options = options.Value;
+            this.logger = logger;
+        }
+
+        public async Task HandleAsync(HttpContext context, string prefix)
+        {
+            var path = RelativePath(context);
+            var method = context.Request.Method;
+            var isReserved = ReservedPaths.Contains(path);
+            if (isReserved && (HttpMethods.IsGet(method) || HttpMethods.IsHead(method)))
+            {
+                await HandleReservedAsync(context, prefix, path).ConfigureAwait(false);
+                return;
+            }
+            if (HttpMethods.IsPost(method) || HttpMethods.IsPut(method))
+            {
+                if (isReserved)
+                {
+                    await WriteErrorAsync(context, 400,
+                        $"[ERROR] Cannot send to the reserved path '{path}'. (e.g. '/mypath123')\n").ConfigureAwait(false);
+                    return;
+                }
+                if (context.Request.Headers.ContainsKey(HeaderNames.ContentRange))
+                {
+                    await WriteErrorAsync(context, 400,
+                        $"[ERROR] Content-Range is not supported for now in {method}\n").ConfigureAwait(false);
+                    return;
+                }
+                await HandleSenderAsync(context, path).ConfigureAwait(false);
+                return;
+            }
+            if (HttpMethods.IsGet(method))
+            {
+                await HandleReceiverAsync(context, path).ConfigureAwait(false);
+                return;
+            }
+            if (HttpMethods.IsOptions(method))
+            {
+                HandleOptions(context);
+                return;
+            }
+            context.Response.Headers[HeaderNames.Allow] = "GET, HEAD, POST, PUT, OPTIONS";
+            await WriteErrorAsync(context, 405, $"[ERROR] Unsupported method: {method}.\n").ConfigureAwait(false);
+        }
+
+        static string RelativePath(HttpContext context)
+        {
+            var value = context.Request.RouteValues.TryGetValue("path", out var raw)
+                ? raw as string
+                : null;
+            return "/" + (value ?? string.Empty);
+        }
+
+        string MountPath(HttpContext context, string prefix)
+            => context.Request.PathBase.Value + prefix;
+
+        async Task HandleReservedAsync(HttpContext context, string prefix, string path)
+        {
+            var response = context.Response;
+            var mountPath = MountPath(context, prefix);
+            switch (path)
+            {
+                case "/":
+                    response.ContentType = "text/html";
+                    await WriteBodyAsync(context, Pages.Index(options.Version, mountPath)).ConfigureAwait(false);
+                    break;
+                case "/noscript":
+                {
+                    var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
+                    response.ContentType = "text/html";
+                    response.Headers["Content-Security-Policy"] = $"default-src 'none'; style-src 'nonce-{nonce}'";
+                    var query = context.Request.Query;
+                    var page = Pages.Noscript(
+                        options.Version,
+                        mountPath,
+                        query.TryGetValue("path", out var p) ? p.ToString() : string.Empty,
+                        query.TryGetValue("mode", out var m) ? m.ToString() : "file",
+                        nonce);
+                    await WriteBodyAsync(context, page).ConfigureAwait(false);
+                    break;
+                }
+                case "/version":
+                    response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
+                    response.ContentType = "text/plain";
+                    await WriteBodyAsync(context, options.Version + "\n").ConfigureAwait(false);
+                    break;
+                case "/help":
+                {
+                    response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
+                    response.ContentType = "text/plain";
+                    var forwardedProto = context.Request.Headers["X-Forwarded-Proto"].ToString();
+                    var scheme = context.Request.IsHttps ||
+                        forwardedProto.Contains("https", StringComparison.OrdinalIgnoreCase)
+                        ? "https"
+                        : "http";
+                    var host = context.Request.Host.Value ?? "hostname";
+                    var url = $"{scheme}://{host}{mountPath}";
+                    await WriteBodyAsync(context, Pages.Help(url, options.Version)).ConfigureAwait(false);
+                    break;
+                }
+                case "/favicon.ico":
+                    response.StatusCode = StatusCodes.Status204NoContent;
+                    break;
+                case "/robots.txt":
+                    response.StatusCode = StatusCodes.Status404NotFound;
+                    response.ContentLength = 0;
+                    break;
+            }
+        }
+
+        static void HandleOptions(HttpContext context)
+        {
+            var response = context.Response;
+            response.StatusCode = StatusCodes.Status200OK;
+            response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
+            response.Headers[HeaderNames.AccessControlAllowMethods] = "GET, HEAD, POST, PUT, OPTIONS";
+            response.Headers[HeaderNames.AccessControlAllowHeaders] = "Content-Type, Content-Disposition, X-Piping";
+            if (context.Request.Headers.TryGetValue("Access-Control-Request-Private-Network", out var privateNetwork) &&
+                privateNetwork == "true")
+                response.Headers["Access-Control-Allow-Private-Network"] = "true";
+            response.Headers["Vary"] = "Access-Control-Request-Private-Network";
+            response.Headers[HeaderNames.AccessControlExposeHeaders] = "Access-Control-Allow-Headers";
+            response.Headers[HeaderNames.AccessControlMaxAge] = "86400";
+            response.ContentLength = 0;
+        }
+
+        static async Task WriteBodyAsync(HttpContext context, string body)
+        {
+            var bytes = Encoding.UTF8.GetBytes(body);
+            context.Response.ContentLength = bytes.Length;
+            if (!HttpMethods.IsHead(context.Request.Method))
+                await context.Response.BodyWriter.WriteAsync(bytes, context.RequestAborted).ConfigureAwait(false);
+        }
+
+        static async Task WriteErrorAsync(HttpContext context, int statusCode, string message)
+        {
+            var response = context.Response;
+            if (response.HasStarted)
+                return;
+            response.StatusCode = statusCode;
+            response.ContentType = "text/plain";
+            response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
+            await WriteBodyAsync(context, message).ConfigureAwait(false);
+        }
+
+        bool TryParseReceivers(HttpContext context, bool sender, out int receivers, out string? error)
+        {
+            receivers = 1;
+            error = null;
+            if (!context.Request.Query.TryGetValue("n", out var values))
+                return true;
+            if (!int.TryParse(values.ToString(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out receivers))
+            {
+                // The two wordings differ upstream; keep both.
+                error = sender
+                    ? "[ERROR] Invalid \"n\" query parameter\n"
+                    : "[ERROR] Invalid query parameter \"n\"\n";
+                return false;
+            }
+            if (receivers <= 0)
+            {
+                error = $"[ERROR] n should > 0, but n = {receivers}.\n";
+                return false;
+            }
+            return true;
+        }
+        enum WaitOutcome
+        {
+            Completed,
+            Aborted,
+            TimedOut,
+        }
+
+        async Task<(WaitOutcome, T?)> WaitAsync<T>(Task<T> task, HttpContext context, bool applyWaitingTimeout)
+        {
+            var aborted = Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted);
+            Task? timeout = applyWaitingTimeout && options.WaitingTimeout is { } waiting
+                ? Task.Delay(waiting)
+                : null;
+            var candidates = timeout is null
+                ? new Task[] { task, aborted }
+                : new Task[] { task, aborted, timeout };
+            var completed = await Task.WhenAny(candidates).ConfigureAwait(false);
+            if (completed == task)
+                return (WaitOutcome.Completed, await task.ConfigureAwait(false));
+            return (timeout is not null && completed == timeout
+                ? WaitOutcome.TimedOut
+                : WaitOutcome.Aborted, default);
+        }
+
+        async Task HandleSenderAsync(HttpContext context, string path)
+        {
+            if (!TryParseReceivers(context, sender: true, out var receivers, out var parseError))
+            {
+                await WriteErrorAsync(context, 400, parseError!).ConfigureAwait(false);
+                return;
+            }
+            var registration = store.RegisterSender(path, receivers, context);
+            if (registration.Error is not null)
+            {
+                await WriteErrorAsync(context, 400, registration.Error).ConfigureAwait(false);
+                return;
+            }
+            var slot = registration.Slot!;
+            LogSenderConnected(path, receivers);
+            context.Response.StatusCode = StatusCodes.Status200OK;
+            context.Response.ContentType = "text/plain";
+            context.Response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
+            try
+            {
+                await WriteInfoAsync(slot, $"[INFO] Waiting for {receivers} receiver(s)...\n").ConfigureAwait(false);
+                if (slot.ReceiversAtRegistration > 0)
+                    await WriteInfoAsync(slot,
+                        $"[INFO] {slot.ReceiversAtRegistration} receiver(s) has/have been connected.\n").ConfigureAwait(false);
+                slot.WaitingMessageWritten.TrySetResult();
+                var (outcome, pipe) = await WaitAsync(slot.Established.Task, context, applyWaitingTimeout: true)
+                    .ConfigureAwait(false);
+                switch (outcome)
+                {
+                    case WaitOutcome.Aborted:
+                        store.UnregisterSender(path, slot);
+                        return;
+                    case WaitOutcome.TimedOut:
+                        store.UnregisterSender(path, slot);
+                        await WriteInfoAsync(slot, "[ERROR] Waiting for receiver(s) timed out.\n").ConfigureAwait(false);
+                        return;
+                    default:
+                        await TransferAsync(pipe!).ConfigureAwait(false);
+                        return;
+                }
+            }
+            finally
+            {
+                slot.WaitingMessageWritten.TrySetResult();
+            }
+        }
+
+        async Task HandleReceiverAsync(HttpContext context, string path)
+        {
+            if (context.Request.Headers.TryGetValue("Service-Worker", out var serviceWorker) &&
+                serviceWorker == "script")
+            {
+                await WriteErrorAsync(context, 400,
+                    "[ERROR] Service Worker registration is rejected.\n").ConfigureAwait(false);
+                return;
+            }
+            if (!TryParseReceivers(context, sender: false, out var receivers, out var parseError))
+            {
+                await WriteErrorAsync(context, 400, parseError!).ConfigureAwait(false);
+                return;
+            }
+            var registration = store.RegisterReceiver(path, receivers, context);
+            if (registration.Error is not null)
+            {
+                await WriteErrorAsync(context, 400, registration.Error).ConfigureAwait(false);
+                return;
+            }
+            var slot = registration.Slot!;
+            LogReceiverConnected(path, receivers);
+            try
+            {
+                if (registration.Sender is { } sender)
+                    await AnnounceReceiverAsync(sender, context).ConfigureAwait(false);
+                var (outcome, pipe) = await WaitAsync(slot.Established.Task, context, applyWaitingTimeout: true)
+                    .ConfigureAwait(false);
+                switch (outcome)
+                {
+                    case WaitOutcome.Aborted:
+                        store.UnregisterReceiver(path, slot);
+                        return;
+                    case WaitOutcome.TimedOut:
+                        store.UnregisterReceiver(path, slot);
+                        await WriteErrorAsync(context, 400,
+                            "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
+                        return;
+                }
+                var (headersOutcome, headers) = await WaitAsync(pipe!.HeadersReady.Task, context, applyWaitingTimeout: false)
+                    .ConfigureAwait(false);
+                if (headersOutcome != WaitOutcome.Completed)
+                    return;
+                if (headers!.ErrorMessage is not null)
+                {
+                    await WriteErrorAsync(context, 400, headers.ErrorMessage).ConfigureAwait(false);
+                    return;
+                }
+                if (headers.Headers is null)
+                {
+                    context.Abort();
+                    return;
+                }
+                if (!await WriteReceiverHeadersAsync(context, headers.Headers).ConfigureAwait(false))
+                    return;
+                slot.Ready.TrySetResult(true);
+                await WaitAsync(slot.Completion.Task.ContinueWith(
+                    static _ => true, CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default),
+                    context, applyWaitingTimeout: false).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                store.UnregisterReceiver(path, slot);
+            }
+            finally
+            {
+                slot.Ready.TrySetResult(false);
+            }
+        }
+
+        async Task AnnounceReceiverAsync(SenderSlot sender, HttpContext receiverContext)
+        {
+            try
+            {
+                await sender.WaitingMessageWritten.Task
+                    .WaitAsync(receiverContext.RequestAborted).ConfigureAwait(false);
+                await WriteInfoAsync(sender, "[INFO] A receiver was connected.\n").ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Receiver went away before announcing; nothing to say.
+            }
+            finally
+            {
+                sender.CompletePendingReceiverInfo();
+            }
+        }
+
+        static async Task<bool> WriteReceiverHeadersAsync(HttpContext context, ReceiverHeaders headers)
+        {
+            var response = context.Response;
+            response.StatusCode = StatusCodes.Status200OK;
+            if (headers.ContentType is { } contentType)
+                response.Headers[HeaderNames.ContentType] = contentType;
+            if (headers.ContentLength is { } contentLength)
+                response.ContentLength = contentLength;
+            if (headers.ContentDisposition is { } contentDisposition)
+                response.Headers[HeaderNames.ContentDisposition] = contentDisposition;
+            response.Headers["X-Piping"] = headers.XPiping.Count > 0 ? headers.XPiping : new StringValues(string.Empty);
+            response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
+            if (headers.XPiping.Count > 0)
+                response.Headers[HeaderNames.AccessControlExposeHeaders] = "X-Piping";
+            response.Headers["X-Robots-Tag"] = "none";
+            try
+            {
+                var flush = await response.BodyWriter.FlushAsync(context.RequestAborted).ConfigureAwait(false);
+                return !flush.IsCanceled && !flush.IsCompleted;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        async Task<bool> WriteInfoAsync(SenderSlot slot, string message)
+        {
+            await slot.InfoLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var writer = slot.Context.Response.BodyWriter;
+                writer.Write(Encoding.UTF8.GetBytes(message));
+                var flush = await writer.FlushAsync(slot.Context.RequestAborted).ConfigureAwait(false);
+                return !flush.IsCanceled && !flush.IsCompleted;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                slot.InfoLock.Release();
+            }
+        }
+        async Task TransferAsync(EstablishedPipe pipe)
+        {
+            var sender = pipe.Sender;
+            var senderContext = sender.Context;
+            var abortedReceivers = 0;
+            PipeReader? reader = null;
+            IDisposable? multipartStream = null;
+            try
+            {
+                await sender.WaitPendingReceiverInfosAsync()
+                    .WaitAsync(senderContext.RequestAborted).ConfigureAwait(false);
+                LogEstablished(pipe.Path, pipe.Receivers.Length);
+                await WriteInfoAsync(sender,
+                    $"[INFO] Start sending to {pipe.Receivers.Length} receiver(s)!\n").ConfigureAwait(false);
+
+                var prepared = await PrepareBodyAsync(senderContext).ConfigureAwait(false);
+                if (prepared.Error is not null)
+                {
+                    pipe.HeadersReady.TrySetResult(HeadersOutcome.Error(prepared.Error));
+                    await WriteInfoAsync(sender, "[ERROR] Failed to send.\n").ConfigureAwait(false);
+                    return;
+                }
+                reader = prepared.Reader;
+                multipartStream = prepared.Disposable;
+                pipe.HeadersReady.TrySetResult(HeadersOutcome.Success(prepared.Headers!));
+
+                var ready = await Task.WhenAll(pipe.Receivers.Select(r => r.Ready.Task)).ConfigureAwait(false);
+                var active = new List<ReceiverSlot>();
+                for (var i = 0; i < pipe.Receivers.Length; i++)
+                {
+                    if (ready[i])
+                    {
+                        active.Add(pipe.Receivers[i]);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref abortedReceivers);
+                        LogReceiverAborted(pipe.Path);
+                        await WriteInfoAsync(sender, "[INFO] A receiver aborted.\n").ConfigureAwait(false);
+                    }
+                }
+                if (active.Count == 0)
+                {
+                    await WriteInfoAsync(sender,
+                        "[INFO] All receiver(s) was/were aborted halfway.\n").ConfigureAwait(false);
+                    return;
+                }
+
+                var abortedSlots = new HashSet<ReceiverSlot>();
+                var outcome = await PipeFanOut.RunAsync(
+                    reader!,
+                    active.Select(r => new FanOutReceiver(
+                        r.Context.Response.BodyWriter, r.Context.RequestAborted, r)).ToArray(),
+                    senderContext.RequestAborted,
+                    async receiver =>
+                    {
+                        Interlocked.Increment(ref abortedReceivers);
+                        abortedSlots.Add((ReceiverSlot)receiver.Tag!);
+                        LogReceiverAborted(pipe.Path);
+                        await WriteInfoAsync(sender, "[INFO] A receiver aborted.\n").ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+
+                if (outcome == FanOutOutcome.AllReceiversAborted)
+                {
+                    await WriteInfoAsync(sender,
+                        "[INFO] All receiver(s) was/were aborted halfway.\n").ConfigureAwait(false);
+                    return;
+                }
+
+                foreach (var receiver in active.Where(r => !abortedSlots.Contains(r)))
+                {
+                    try
+                    {
+                        await receiver.Context.Response.BodyWriter.CompleteAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception)
+                    {
+                        Interlocked.Increment(ref abortedReceivers);
+                        LogReceiverAborted(pipe.Path);
+                        await WriteInfoAsync(sender, "[INFO] A receiver aborted.\n").ConfigureAwait(false);
+                    }
+                }
+                LogTransferCompleted(pipe.Path);
+                await WriteInfoAsync(sender, "[INFO] Sent successfully!\n").ConfigureAwait(false);
+                if (Volatile.Read(ref abortedReceivers) == 0)
+                    await WriteInfoAsync(sender,
+                        "[INFO] All receiver(s) was/were received successfully.\n").ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                // Sender disconnected or its body failed mid-transfer:
+                // receivers cannot be completed normally, so drop them
+                // (upstream destroys the receiver connections).
+                LogTransferFailed(e, pipe.Path);
+                pipe.HeadersReady.TrySetResult(HeadersOutcome.Abort);
+                foreach (var receiver in pipe.Receivers)
+                {
+                    try
+                    {
+                        receiver.Context.Abort();
+                    }
+                    catch (Exception)
+                    {
+                        // Already gone.
+                    }
+                }
+                await WriteInfoAsync(sender, "[ERROR] Failed to send.\n").ConfigureAwait(false);
+            }
+            finally
+            {
+                pipe.HeadersReady.TrySetResult(HeadersOutcome.Abort);
+                foreach (var receiver in pipe.Receivers)
+                    receiver.Completion.TrySetResult();
+                if (reader is not null && multipartStream is not null)
+                    await reader.CompleteAsync().ConfigureAwait(false);
+                multipartStream?.Dispose();
+                store.RemoveEstablished(pipe.Path);
+            }
+        }
+
+        sealed record PreparedBody(
+            PipeReader? Reader,
+            ReceiverHeaders? Headers,
+            IDisposable? Disposable,
+            string? Error);
+
+        async Task<PreparedBody> PrepareBodyAsync(HttpContext senderContext)
+        {
+            var request = senderContext.Request;
+            var xPiping = request.Headers["X-Piping"];
+            var contentType = request.Headers[HeaderNames.ContentType];
+            var isMultipart = contentType.Any(v =>
+                v is not null && v.Contains("multipart/form-data", StringComparison.OrdinalIgnoreCase));
+            if (!isMultipart)
+            {
+                return new PreparedBody(
+                    request.BodyReader,
+                    new ReceiverHeaders(
+                        RewriteContentType(contentType),
+                        request.ContentLength,
+                        HeaderOrNull(request.Headers, HeaderNames.ContentDisposition),
+                        xPiping),
+                    null,
+                    null);
+            }
+
+            // Multipart is the one place a Stream remains: MultipartReader is
+            // Stream-based. It is isolated here; the part body re-enters the
+            // PipeReader fan-out. Only the first part is transferred, as
+            // upstream. X-Piping comes from the outer request.
+            if (!MediaTypeHeaderValue.TryParse(contentType.ToString(), out var mediaType) ||
+                mediaType.Boundary is not { Length: > 0 } boundary)
+                return new PreparedBody(null, null, null,
+                    "[ERROR] Failed to parse multipart/form-data.\n");
+            var stream = request.BodyReader.AsStream();
+            try
+            {
+                var multipart = new MultipartReader(
+                    HeaderUtilities.RemoveQuotes(boundary).Value!, stream)
+                {
+                    BodyLengthLimit = null,
+                };
+                var section = await multipart.ReadNextSectionAsync(senderContext.RequestAborted)
+                    .ConfigureAwait(false);
+                if (section is null)
+                {
+                    stream.Dispose();
+                    return new PreparedBody(null, null, null,
+                        "[ERROR] Failed to parse multipart/form-data.\n");
+                }
+                long? partContentLength = null;
+                if (section.Headers is not null &&
+                    section.Headers.TryGetValue(HeaderNames.ContentLength, out var partLength) &&
+                    long.TryParse(partLength.ToString(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+                    partContentLength = parsed;
+                var headers = new ReceiverHeaders(
+                    section.Headers is null
+                        ? null
+                        : RewriteContentType(HeaderOrNull(section.Headers, HeaderNames.ContentType) ?? StringValues.Empty),
+                    partContentLength,
+                    section.Headers is null
+                        ? null
+                        : HeaderOrNull(section.Headers, HeaderNames.ContentDisposition),
+                    xPiping);
+                return new PreparedBody(PipeReader.Create(section.Body), headers, stream, null);
+            }
+            catch (OperationCanceledException)
+            {
+                stream.Dispose();
+                throw;
+            }
+            catch (Exception e)
+            {
+                LogMultipartFailed(e);
+                stream.Dispose();
+                return new PreparedBody(null, null, null,
+                    "[ERROR] Failed to parse multipart/form-data.\n");
+            }
+        }
+
+        static StringValues? HeaderOrNull(IDictionary<string, StringValues> headers, string name)
+            => headers.TryGetValue(name, out var values) ? values : (StringValues?)null;
+
+        // Upstream rewrites text/html to text/plain so transferred HTML is
+        // not rendered in the receiver's browser. Every value/segment is
+        // inspected so a duplicated text/html cannot slip past.
+        static StringValues? RewriteContentType(StringValues value)
+        {
+            if (value.Count == 0)
+                return null;
+            foreach (var item in value)
+            {
+                if (item is null)
+                    continue;
+                foreach (var segment in item.Split(','))
+                {
+                    var semicolon = segment.IndexOf(';');
+                    var mime = (semicolon >= 0 ? segment.Substring(0, semicolon) : segment).Trim();
+                    if (string.Equals(mime, "text/html", StringComparison.OrdinalIgnoreCase))
+                        return new StringValues(
+                            "text/plain" + (semicolon >= 0 ? segment.Substring(semicolon) : string.Empty));
+                }
+            }
+            return value;
+        }
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Sender connected: path='{Path}', receivers={Receivers}")]
+        partial void LogSenderConnected(string path, int receivers);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Receiver connected: path='{Path}', receivers={Receivers}")]
+        partial void LogReceiverConnected(string path, int receivers);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Established: path='{Path}', receivers={Receivers}")]
+        partial void LogEstablished(string path, int receivers);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Receiver aborted: path='{Path}'")]
+        partial void LogReceiverAborted(string path);
+
+        [LoggerMessage(Level = LogLevel.Information, Message = "Transfer completed: path='{Path}'")]
+        partial void LogTransferCompleted(string path);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Transfer failed: path='{Path}'")]
+        partial void LogTransferFailed(Exception exception, string path);
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Multipart parse failed")]
+        partial void LogMultipartFailed(Exception exception);
+    }
+}

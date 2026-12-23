@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackageId>dotnet-piping-server</PackageId>
+    <Description>Self-host command for PipingServer.NET: streaming data transfer over HTTP/HTTPS, a .NET implementation of piping-server.</Description>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>piping-server</ToolCommandName>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PipingServer.AspNetCore\PipingServer.AspNetCore.csproj" />
+    <InternalsVisibleTo Include="PipingServer.AspNetCore.Tests" />
+  </ItemGroup>
+</Project>

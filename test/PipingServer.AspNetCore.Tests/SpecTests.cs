@@ -364,6 +364,26 @@ namespace PipingServer.AspNetCore.Tests
         }
 
         [TestMethod]
+        public async Task MultipartNonAsciiFilenameAsync()
+        {
+            await using var app = await TestApp.CreateAsync();
+            using var source = TestUtil.Timeout();
+            var multipart = new MultipartFormDataContent();
+            var file = new StringContent("file body", Encoding.UTF8, "text/plain");
+            multipart.Add(file, "input_file", "\u65e5\u672c\u8a9e.txt");
+            var (_, receiverResponse, receiver) = await TestUtil.TransferAsync(
+                app.Client, "/multipart-utf8", multipart, source.Token);
+            using (receiverResponse)
+            {
+                Assert.AreEqual("file body", receiver);
+                var disposition = receiverResponse.Content.Headers.ContentDisposition?.ToString()
+                    ?? string.Empty;
+                Assert.IsTrue(disposition.All(c => c <= '~'), disposition);
+                StringAssert.Contains(disposition, ".txt");
+            }
+        }
+
+        [TestMethod]
         public async Task CaseSensitivePathsAsync()
         {
             await using var app = await TestApp.CreateAsync();

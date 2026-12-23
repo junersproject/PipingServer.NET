@@ -280,20 +280,33 @@ namespace PipingServer.AspNetCore.Internal
                 switch (outcome)
                 {
                     case WaitOutcome.Aborted:
-                        store.UnregisterSender(key, slot);
-                        return;
                     case WaitOutcome.TimedOut:
-                        store.UnregisterSender(key, slot);
-                        await WriteInfoAsync(slot, "[ERROR] Waiting for receiver(s) timed out.\n").ConfigureAwait(false);
+                        // Establishment may have raced with the abort/timeout;
+                        // then the transfer (and its cleanup) must still run.
+                        if (store.UnregisterSender(key, slot) is { } raced)
+                        {
+                            await TransferAsync(raced).ConfigureAwait(false);
+                            return;
+                        }
+                        if (outcome == WaitOutcome.TimedOut)
+                            await WriteInfoAsync(slot, "[ERROR] Waiting for receiver(s) timed out.\n").ConfigureAwait(false);
                         return;
                     default:
                         await TransferAsync(pipe!).ConfigureAwait(false);
                         return;
                 }
             }
+            catch (Exception) when (slot.Established.Task.IsCompletedSuccessfully)
+            {
+                await TransferAsync(await slot.Established.Task.ConfigureAwait(false))
+                    .ConfigureAwait(false);
+            }
             finally
             {
                 slot.WaitingMessageWritten.TrySetResult();
+                // Receiver handlers announce on this response; do not return
+                // (and let Kestrel recycle the context) while they may write.
+                await slot.WaitPendingReceiverInfosAsync().ConfigureAwait(false);
             }
         }
 
@@ -320,66 +333,92 @@ namespace PipingServer.AspNetCore.Internal
             }
             var slot = registration.Slot!;
             LogReceiverConnected(path, receivers);
+            EstablishedPipe? pipe = null;
             try
             {
                 if (registration.Sender is { } sender)
                 {
-                    var announce = AnnounceReceiverAsync(sender, context).ContinueWith(
+                    using var announceCts = CancellationTokenSource.CreateLinkedTokenSource(
+                        context.RequestAborted);
+                    var announceTask = AnnounceReceiverAsync(sender, announceCts.Token);
+                    var announce = announceTask.ContinueWith(
                         static _ => true, CancellationToken.None,
                         TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                     var (announceOutcome, _) = await WaitAsync(announce, context, applyWaitingTimeout: true)
                         .ConfigureAwait(false);
-                    if (announceOutcome == WaitOutcome.TimedOut)
+                    if (announceOutcome != WaitOutcome.Completed)
                     {
-                        store.UnregisterReceiver(key, slot);
-                        await WriteErrorAsync(context, 400,
-                            "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
+                        // Cancel and await the announce so it cannot write to
+                        // the sender (or read this context) after we return.
+                        announceCts.Cancel();
+                        await announceTask.ConfigureAwait(false);
+                        pipe = store.UnregisterReceiver(key, slot);
+                        if (pipe is null)
+                        {
+                            if (announceOutcome == WaitOutcome.TimedOut)
+                                await WriteErrorAsync(context, 400,
+                                    "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                }
+                if (pipe is null)
+                {
+                    var (outcome, established) = await WaitAsync(
+                        slot.Established.Task, context, applyWaitingTimeout: true).ConfigureAwait(false);
+                    if (outcome != WaitOutcome.Completed)
+                    {
+                        pipe = store.UnregisterReceiver(key, slot);
+                        if (pipe is null)
+                        {
+                            if (outcome == WaitOutcome.TimedOut)
+                                await WriteErrorAsync(context, 400,
+                                    "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        pipe = established;
+                    }
+                }
+                // From here the sender handler drives this response. Stay
+                // until the transfer completes so Kestrel cannot recycle
+                // this HttpContext while it is still being written to.
+                try
+                {
+                    var (headersOutcome, headers) = await WaitAsync(
+                        pipe!.HeadersReady.Task, context, applyWaitingTimeout: false).ConfigureAwait(false);
+                    if (headersOutcome != WaitOutcome.Completed)
+                        return;
+                    if (headers!.ErrorMessage is not null)
+                    {
+                        await WriteErrorAsync(context, 400, headers.ErrorMessage).ConfigureAwait(false);
                         return;
                     }
-                    if (announceOutcome == WaitOutcome.Aborted)
+                    if (headers.Headers is null)
                     {
-                        store.UnregisterReceiver(key, slot);
+                        context.Abort();
                         return;
                     }
-                }
-                var (outcome, pipe) = await WaitAsync(slot.Established.Task, context, applyWaitingTimeout: true)
-                    .ConfigureAwait(false);
-                switch (outcome)
-                {
-                    case WaitOutcome.Aborted:
-                        store.UnregisterReceiver(key, slot);
+                    if (!await WriteReceiverHeadersAsync(context, headers.Headers).ConfigureAwait(false))
                         return;
-                    case WaitOutcome.TimedOut:
-                        store.UnregisterReceiver(key, slot);
-                        await WriteErrorAsync(context, 400,
-                            "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
-                        return;
+                    slot.Ready.TrySetResult(true);
                 }
-                var (headersOutcome, headers) = await WaitAsync(pipe!.HeadersReady.Task, context, applyWaitingTimeout: false)
-                    .ConfigureAwait(false);
-                if (headersOutcome != WaitOutcome.Completed)
-                    return;
-                if (headers!.ErrorMessage is not null)
+                finally
                 {
-                    await WriteErrorAsync(context, 400, headers.ErrorMessage).ConfigureAwait(false);
-                    return;
+                    slot.Ready.TrySetResult(false);
+                    await slot.Completion.Task.ConfigureAwait(false);
                 }
-                if (headers.Headers is null)
-                {
-                    context.Abort();
-                    return;
-                }
-                if (!await WriteReceiverHeadersAsync(context, headers.Headers).ConfigureAwait(false))
-                    return;
-                slot.Ready.TrySetResult(true);
-                await WaitAsync(slot.Completion.Task.ContinueWith(
-                    static _ => true, CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default),
-                    context, applyWaitingTimeout: false).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
-                store.UnregisterReceiver(key, slot);
+                if (store.UnregisterReceiver(key, slot) is { } raced && pipe is null)
+                {
+                    slot.Ready.TrySetResult(false);
+                    await raced.Receivers
+                        .First(r => ReferenceEquals(r, slot)).Completion.Task.ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -387,13 +426,14 @@ namespace PipingServer.AspNetCore.Internal
             }
         }
 
-        async Task AnnounceReceiverAsync(SenderSlot sender, HttpContext receiverContext)
+        async Task AnnounceReceiverAsync(SenderSlot sender, CancellationToken cancellationToken)
         {
             try
             {
                 await sender.WaitingMessageWritten.Task
-                    .WaitAsync(receiverContext.RequestAborted).ConfigureAwait(false);
-                await WriteInfoAsync(sender, "[INFO] A receiver was connected.\n").ConfigureAwait(false);
+                    .WaitAsync(cancellationToken).ConfigureAwait(false);
+                await WriteInfoAsync(sender, "[INFO] A receiver was connected.\n", cancellationToken)
+                    .ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -427,18 +467,25 @@ namespace PipingServer.AspNetCore.Internal
             }
             catch (Exception)
             {
+                // Do not leave a half-valid response for Kestrel to finish.
+                try { context.Abort(); } catch (Exception) { }
                 return false;
             }
         }
 
-        async Task<bool> WriteInfoAsync(SenderSlot slot, string message)
+        async Task<bool> WriteInfoAsync(
+            SenderSlot slot, string message, CancellationToken cancellationToken = default)
         {
-            await slot.InfoLock.WaitAsync().ConfigureAwait(false);
+            var acquired = false;
             try
             {
+                await slot.InfoLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+                acquired = true;
                 var writer = slot.Context.Response.BodyWriter;
                 writer.Write(Encoding.UTF8.GetBytes(message));
-                var flush = await writer.FlushAsync(slot.Context.RequestAborted).ConfigureAwait(false);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    slot.Context.RequestAborted, cancellationToken);
+                var flush = await writer.FlushAsync(linked.Token).ConfigureAwait(false);
                 return !flush.IsCanceled && !flush.IsCompleted;
             }
             catch (Exception)
@@ -447,7 +494,8 @@ namespace PipingServer.AspNetCore.Internal
             }
             finally
             {
-                slot.InfoLock.Release();
+                if (acquired)
+                    slot.InfoLock.Release();
             }
         }
         async Task TransferAsync(EstablishedPipe pipe)
@@ -669,11 +717,11 @@ namespace PipingServer.AspNetCore.Internal
                 var headers = new ReceiverHeaders(
                     section.Headers is null
                         ? null
-                        : RewriteContentType(HeaderOrNull(section.Headers, HeaderNames.ContentType) ?? StringValues.Empty),
+                        : SanitizePartHeader(RewriteContentType(HeaderOrNull(section.Headers, HeaderNames.ContentType) ?? StringValues.Empty)),
                     partContentLength,
                     section.Headers is null
                         ? null
-                        : HeaderOrNull(section.Headers, HeaderNames.ContentDisposition),
+                        : SanitizePartHeader(HeaderOrNull(section.Headers, HeaderNames.ContentDisposition)),
                     xPiping);
                 return new PreparedBody(
                     PipeReader.Create(section.Body, new StreamPipeReaderOptions(leaveOpen: true)),
@@ -717,6 +765,37 @@ namespace PipingServer.AspNetCore.Internal
                 }
             }
             return value;
+        }
+
+        // Multipart part headers are decoded as UTF-8 and may carry
+        // non-ASCII (e.g. a Japanese filename), which Kestrel rejects in
+        // response headers. Percent-encode non-ASCII/control bytes so the
+        // header stays valid; ASCII values pass through unchanged.
+        static StringValues? SanitizePartHeader(StringValues? value)
+        {
+            if (value is null)
+                return null;
+            var sanitized = new string[value.Value.Count];
+            for (var i = 0; i < sanitized.Length; i++)
+            {
+                var item = value.Value[i] ?? string.Empty;
+                if (item.All(c => c is >= ' ' and <= '~'))
+                {
+                    sanitized[i] = item;
+                    continue;
+                }
+                var builder = new StringBuilder(item.Length);
+                foreach (var c in item)
+                {
+                    if (c is >= ' ' and <= '~')
+                        builder.Append(c);
+                    else
+                        foreach (var b in Encoding.UTF8.GetBytes(c.ToString()))
+                            builder.Append('%').Append(b.ToString("X2", CultureInfo.InvariantCulture));
+                }
+                sanitized[i] = builder.ToString();
+            }
+            return new StringValues(sanitized);
         }
 
         static bool IsMultipartFormData(string contentType)

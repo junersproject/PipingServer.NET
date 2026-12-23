@@ -146,13 +146,13 @@ namespace PipingServer.AspNetCore.Internal
 
         readonly object gate = new();
         readonly Dictionary<string, Session> pending = new(StringComparer.Ordinal);
-        readonly HashSet<string> established = new(StringComparer.Ordinal);
+        readonly Dictionary<string, EstablishedPipe> established = new(StringComparer.Ordinal);
 
         public Registration<SenderSlot> RegisterSender(string key, string path, int receivers, HttpContext context)
         {
             lock (gate)
             {
-                if (established.Contains(key))
+                if (established.ContainsKey(key))
                     return Registration<SenderSlot>.Failure(EstablishedMessage(path));
                 if (!pending.TryGetValue(key, out var session))
                 {
@@ -176,7 +176,7 @@ namespace PipingServer.AspNetCore.Internal
         {
             lock (gate)
             {
-                if (established.Contains(key))
+                if (established.ContainsKey(key))
                     return Registration<ReceiverSlot>.Failure(EstablishedMessage(path));
                 if (!pending.TryGetValue(key, out var session))
                 {
@@ -203,34 +203,52 @@ namespace PipingServer.AspNetCore.Internal
             if (session.Sender is null || session.Receivers.Count != session.ReceiversRequired)
                 return null;
             pending.Remove(key);
-            established.Add(key);
             var pipe = new EstablishedPipe(key, path, session.Sender, session.Receivers.ToArray());
+            established[key] = pipe;
             pipe.Sender.Established.TrySetResult(pipe);
             foreach (var receiver in pipe.Receivers)
                 receiver.Established.TrySetResult(pipe);
             return pipe;
         }
 
-        /// <summary>Removes a still-waiting sender (disconnect/timeout before establishment).</summary>
-        public void UnregisterSender(string key, SenderSlot slot)
+        /// <summary>
+        /// Removes a still-waiting sender (disconnect/timeout before
+        /// establishment). Returns the established pipe when establishment
+        /// raced with the disconnect/timeout: the caller must then run the
+        /// transfer cleanup instead of just returning, or the path would
+        /// leak and receivers would hang.
+        /// </summary>
+        public EstablishedPipe? UnregisterSender(string key, SenderSlot slot)
         {
             lock (gate)
             {
+                if (established.TryGetValue(key, out var pipe) &&
+                    ReferenceEquals(pipe.Sender, slot))
+                    return pipe;
                 if (pending.TryGetValue(key, out var session) && ReferenceEquals(session.Sender, slot))
                 {
                     session.Sender = null;
                     RemoveIfEmpty(key, session);
                 }
+                return null;
             }
         }
 
-        /// <summary>Removes a still-waiting receiver (disconnect/timeout before establishment).</summary>
-        public void UnregisterReceiver(string key, ReceiverSlot slot)
+        /// <summary>
+        /// Removes a still-waiting receiver. Returns the established pipe
+        /// when establishment raced with the disconnect/timeout; the caller
+        /// must then stay until the transfer completes.
+        /// </summary>
+        public EstablishedPipe? UnregisterReceiver(string key, ReceiverSlot slot)
         {
             lock (gate)
             {
+                if (established.TryGetValue(key, out var pipe) &&
+                    Array.IndexOf(pipe.Receivers, slot) >= 0)
+                    return pipe;
                 if (pending.TryGetValue(key, out var session) && session.Receivers.Remove(slot))
                     RemoveIfEmpty(key, session);
+                return null;
             }
         }
 

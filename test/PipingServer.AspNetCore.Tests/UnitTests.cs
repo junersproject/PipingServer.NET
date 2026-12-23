@@ -74,6 +74,21 @@ namespace PipingServer.AspNetCore.Tests
         }
 
         [TestMethod]
+        public void UnregisterAfterEstablishmentReturnsPipe()
+        {
+            // Establishment racing a disconnect/timeout must hand the pipe
+            // back so cleanup runs instead of leaking the path.
+            var store = new RendezvousStore();
+            var sender = store.RegisterSender("/path", "/path", 1, Context());
+            var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
+            Assert.IsNotNull(receiver.Established);
+            Assert.AreSame(receiver.Established, store.UnregisterSender("/path", sender.Slot!));
+            Assert.AreSame(receiver.Established, store.UnregisterReceiver("/path", receiver.Slot!));
+            store.RemoveEstablished("/path");
+            Assert.IsNull(store.RegisterSender("/path", "/path", 1, Context()).Error);
+        }
+
+        [TestMethod]
         public void PathsAreCaseSensitive()
         {
             var store = new RendezvousStore();

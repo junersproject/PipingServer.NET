@@ -75,7 +75,7 @@ namespace PipingServer.AspNetCore.Internal
                     ReadResult result;
                     using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(senderAborted))
                     {
-                        Volatile.Write(ref currentRead[0], readCts);
+                        Interlocked.Exchange(ref currentRead[0], readCts);
                         // Close the lost-wakeup window: a receiver that
                         // aborted before currentRead was assigned saw null
                         // in its callback, so re-check here.
@@ -93,7 +93,7 @@ namespace PipingServer.AspNetCore.Internal
                         }
                         finally
                         {
-                            Volatile.Write(ref currentRead[0], null);
+                            Interlocked.Exchange(ref currentRead[0], null);
                         }
                     }
                     var buffer = result.Buffer;

@@ -63,8 +63,12 @@ namespace PipingServer.AspNetCore.Tests
             using var abortSource = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
             var aborting = Task.Run(async () =>
             {
-                using var response = await app.Client.GetAsync(
-                    "/abort-one?n=2", HttpCompletionOption.ResponseHeadersRead, abortSource.Token);
+                // Connection: close so disposing really closes the socket
+                // instead of HttpClient draining the body for reuse.
+                using var request = new HttpRequestMessage(HttpMethod.Get, "/abort-one?n=2");
+                request.Headers.ConnectionClose = true;
+                using var response = await app.Client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, abortSource.Token);
                 await using var stream = await response.Content.ReadAsStreamAsync(abortSource.Token);
                 Assert.AreEqual("first-", await ReadExactlyStringAsync(stream, 6, abortSource.Token));
                 abortSource.Cancel();
@@ -75,6 +79,7 @@ namespace PipingServer.AspNetCore.Tests
                 await survivorResponse.Content.ReadAsStreamAsync(source.Token);
             Assert.AreEqual("first-", await ReadExactlyStringAsync(survivorStream, 6, source.Token));
             await aborting;
+            await Task.Delay(500, source.Token);
             gate.SetResult();
             Assert.AreEqual("second", await ReadExactlyStringAsync(survivorStream, 6, source.Token));
             var senderBody = await sender;
@@ -98,8 +103,10 @@ namespace PipingServer.AspNetCore.Tests
                 return await TestUtil.ReadStringAsync(response, source.Token);
             }, source.Token);
             using var abortSource = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
-            using (var response = await app.Client.GetAsync(
-                "/abort-all", HttpCompletionOption.ResponseHeadersRead, abortSource.Token))
+            using var abortRequest = new HttpRequestMessage(HttpMethod.Get, "/abort-all");
+            abortRequest.Headers.ConnectionClose = true;
+            using (var response = await app.Client.SendAsync(
+                abortRequest, HttpCompletionOption.ResponseHeadersRead, abortSource.Token))
             {
                 await using var stream = await response.Content.ReadAsStreamAsync(abortSource.Token);
                 Assert.AreEqual("first-", await ReadExactlyStringAsync(stream, 6, abortSource.Token));

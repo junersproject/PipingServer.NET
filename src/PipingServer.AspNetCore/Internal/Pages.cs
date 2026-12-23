@@ -33,7 +33,7 @@ namespace PipingServer.AspNetCore.Internal
             ## Get
             curl {url}/mypath | openssl aes-256-cbc -d
 
-            """;
+            """.Replace("\r\n", "\n");
 
         public static string Index(string version, string mountPath) =>
             $$"""
@@ -73,7 +73,7 @@ namespace PipingServer.AspNetCore.Internal
             function send(){
               var textMode=document.getElementById('text_mode').checked;
               var body=textMode?document.getElementById('text_input').value:document.getElementById('file_input').files[0];
-              var path=location.pathname.replace(/\/$/,'')+'/'+document.getElementById('secret_path').value;
+              var path=location.pathname.replace(/\/$/,'')+'/'+document.getElementById('secret_path').value.replace(/^\/+/, '');
               var xhr=new XMLHttpRequest();
               xhr.open('POST',path,true);
               if(!textMode&&body&&body.type===''){xhr.setRequestHeader('Content-Type','application/octet-stream');}
@@ -96,6 +96,7 @@ namespace PipingServer.AspNetCore.Internal
         public static string Noscript(string version, string mountPath, string path, string mode, string styleNonce)
         {
             var textMode = mode == "text";
+            path = path.TrimStart('/');
             var pathFilled = path.Length > 0;
             var escapedPath = WebUtility.HtmlEncode(path);
             var action = pathFilled ? " action=\"" + mountPath + "/" + escapedPath + "\"" : string.Empty;

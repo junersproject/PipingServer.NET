@@ -68,12 +68,12 @@ namespace PipingServer.AspNetCore.Internal
                         $"[ERROR] Content-Range is not supported for now in {method}\n").ConfigureAwait(false);
                     return;
                 }
-                await HandleSenderAsync(context, path).ConfigureAwait(false);
+                await HandleSenderAsync(context, prefix, path).ConfigureAwait(false);
                 return;
             }
             if (HttpMethods.IsGet(method))
             {
-                await HandleReceiverAsync(context, path).ConfigureAwait(false);
+                await HandleReceiverAsync(context, prefix, path).ConfigureAwait(false);
                 return;
             }
             if (HttpMethods.IsOptions(method))
@@ -110,7 +110,7 @@ namespace PipingServer.AspNetCore.Internal
                 {
                     var nonce = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16));
                     response.ContentType = "text/html";
-                    response.Headers["Content-Security-Policy"] = $"default-src 'none'; style-src 'nonce-{nonce}'";
+                    response.Headers["Content-Security-Policy"] = $"default-src 'none'; style-src 'nonce-{nonce}'; form-action 'self'";
                     var query = context.Request.Query;
                     var page = Pages.Noscript(
                         options.Version,
@@ -135,7 +135,7 @@ namespace PipingServer.AspNetCore.Internal
                         forwardedProto.Contains("https", StringComparison.OrdinalIgnoreCase)
                         ? "https"
                         : "http";
-                    var host = context.Request.Host.Value ?? "hostname";
+                    var host = context.Request.Host.HasValue ? context.Request.Host.Value : "hostname";
                     var url = $"{scheme}://{host}{mountPath}";
                     await WriteBodyAsync(context, Pages.Help(url, options.Version)).ConfigureAwait(false);
                     break;
@@ -215,29 +215,49 @@ namespace PipingServer.AspNetCore.Internal
 
         async Task<(WaitOutcome, T?)> WaitAsync<T>(Task<T> task, HttpContext context, bool applyWaitingTimeout)
         {
-            var aborted = Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted);
+            var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = context.RequestAborted.Register(
+                static state => ((TaskCompletionSource)state!).TrySetResult(), aborted);
+            using var timeoutCts = new CancellationTokenSource();
             Task? timeout = applyWaitingTimeout && options.WaitingTimeout is { } waiting
-                ? Task.Delay(waiting)
+                ? Task.Delay(waiting, timeoutCts.Token)
                 : null;
-            var candidates = timeout is null
-                ? new Task[] { task, aborted }
-                : new Task[] { task, aborted, timeout };
-            var completed = await Task.WhenAny(candidates).ConfigureAwait(false);
-            if (completed == task)
-                return (WaitOutcome.Completed, await task.ConfigureAwait(false));
-            return (timeout is not null && completed == timeout
-                ? WaitOutcome.TimedOut
-                : WaitOutcome.Aborted, default);
+            try
+            {
+                var candidates = timeout is null
+                    ? new Task[] { task, aborted.Task }
+                    : new Task[] { task, aborted.Task, timeout };
+                var completed = await Task.WhenAny(candidates).ConfigureAwait(false);
+                if (completed == task)
+                    return (WaitOutcome.Completed, await task.ConfigureAwait(false));
+                return (timeout is not null && completed == timeout
+                    ? WaitOutcome.TimedOut
+                    : WaitOutcome.Aborted, default);
+            }
+            finally
+            {
+                timeoutCts.Cancel();
+            }
         }
 
-        async Task HandleSenderAsync(HttpContext context, string path)
+        async Task HandleSenderAsync(HttpContext context, string prefix, string path)
         {
             if (!TryParseReceivers(context, sender: true, out var receivers, out var parseError))
             {
                 await WriteErrorAsync(context, 400, parseError!).ConfigureAwait(false);
                 return;
             }
-            var registration = store.RegisterSender(path, receivers, context);
+            var senderContentType = context.Request.Headers[HeaderNames.ContentType].ToString();
+            if (IsMultipartFormData(senderContentType) &&
+                (!MediaTypeHeaderValue.TryParse(senderContentType, out var senderMediaType) ||
+                 senderMediaType.Boundary is not { Length: > 0 }))
+            {
+                await WriteErrorAsync(context, 400,
+                    "[ERROR] Failed to parse multipart/form-data.\n").ConfigureAwait(false);
+                return;
+            }
+            var key = prefix + "\n" + path;
+            var registration = store.RegisterSender(key, path, receivers, context);
             if (registration.Error is not null)
             {
                 await WriteErrorAsync(context, 400, registration.Error).ConfigureAwait(false);
@@ -260,10 +280,10 @@ namespace PipingServer.AspNetCore.Internal
                 switch (outcome)
                 {
                     case WaitOutcome.Aborted:
-                        store.UnregisterSender(path, slot);
+                        store.UnregisterSender(key, slot);
                         return;
                     case WaitOutcome.TimedOut:
-                        store.UnregisterSender(path, slot);
+                        store.UnregisterSender(key, slot);
                         await WriteInfoAsync(slot, "[ERROR] Waiting for receiver(s) timed out.\n").ConfigureAwait(false);
                         return;
                     default:
@@ -277,7 +297,7 @@ namespace PipingServer.AspNetCore.Internal
             }
         }
 
-        async Task HandleReceiverAsync(HttpContext context, string path)
+        async Task HandleReceiverAsync(HttpContext context, string prefix, string path)
         {
             if (context.Request.Headers.TryGetValue("Service-Worker", out var serviceWorker) &&
                 serviceWorker == "script")
@@ -291,7 +311,8 @@ namespace PipingServer.AspNetCore.Internal
                 await WriteErrorAsync(context, 400, parseError!).ConfigureAwait(false);
                 return;
             }
-            var registration = store.RegisterReceiver(path, receivers, context);
+            var key = prefix + "\n" + path;
+            var registration = store.RegisterReceiver(key, path, receivers, context);
             if (registration.Error is not null)
             {
                 await WriteErrorAsync(context, 400, registration.Error).ConfigureAwait(false);
@@ -302,16 +323,34 @@ namespace PipingServer.AspNetCore.Internal
             try
             {
                 if (registration.Sender is { } sender)
-                    await AnnounceReceiverAsync(sender, context).ConfigureAwait(false);
+                {
+                    var announce = AnnounceReceiverAsync(sender, context).ContinueWith(
+                        static _ => true, CancellationToken.None,
+                        TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                    var (announceOutcome, _) = await WaitAsync(announce, context, applyWaitingTimeout: true)
+                        .ConfigureAwait(false);
+                    if (announceOutcome == WaitOutcome.TimedOut)
+                    {
+                        store.UnregisterReceiver(key, slot);
+                        await WriteErrorAsync(context, 400,
+                            "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
+                        return;
+                    }
+                    if (announceOutcome == WaitOutcome.Aborted)
+                    {
+                        store.UnregisterReceiver(key, slot);
+                        return;
+                    }
+                }
                 var (outcome, pipe) = await WaitAsync(slot.Established.Task, context, applyWaitingTimeout: true)
                     .ConfigureAwait(false);
                 switch (outcome)
                 {
                     case WaitOutcome.Aborted:
-                        store.UnregisterReceiver(path, slot);
+                        store.UnregisterReceiver(key, slot);
                         return;
                     case WaitOutcome.TimedOut:
-                        store.UnregisterReceiver(path, slot);
+                        store.UnregisterReceiver(key, slot);
                         await WriteErrorAsync(context, 400,
                             "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
                         return;
@@ -340,7 +379,7 @@ namespace PipingServer.AspNetCore.Internal
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
-                store.UnregisterReceiver(path, slot);
+                store.UnregisterReceiver(key, slot);
             }
             finally
             {
@@ -426,7 +465,39 @@ namespace PipingServer.AspNetCore.Internal
                 await WriteInfoAsync(sender,
                     $"[INFO] Start sending to {pipe.Receivers.Length} receiver(s)!\n").ConfigureAwait(false);
 
-                var prepared = await PrepareBodyAsync(senderContext).ConfigureAwait(false);
+                PreparedBody prepared;
+                using (var prepareCts = CancellationTokenSource.CreateLinkedTokenSource(
+                           senderContext.RequestAborted))
+                {
+                    var registrations = pipe.Receivers
+                        .Select(r => r.Context.RequestAborted.Register(() =>
+                        {
+                            if (pipe.Receivers.All(
+                                    x => x.Context.RequestAborted.IsCancellationRequested))
+                                prepareCts.Cancel();
+                        }))
+                        .ToArray();
+                    try
+                    {
+                        prepared = await PrepareBodyAsync(senderContext, prepareCts.Token)
+                            .ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                        when (!senderContext.RequestAborted.IsCancellationRequested)
+                    {
+                        // All receivers went away before the body was ready.
+                        pipe.HeadersReady.TrySetResult(HeadersOutcome.Abort);
+                        await WriteInfoAsync(sender,
+                            "[INFO] All receiver(s) was/were aborted halfway.\n")
+                            .ConfigureAwait(false);
+                        return;
+                    }
+                    finally
+                    {
+                        foreach (var registration in registrations)
+                            registration.Dispose();
+                    }
+                }
                 if (prepared.Error is not null)
                 {
                     pipe.HeadersReady.TrySetResult(HeadersOutcome.Error(prepared.Error));
@@ -437,7 +508,17 @@ namespace PipingServer.AspNetCore.Internal
                 multipartStream = prepared.Disposable;
                 pipe.HeadersReady.TrySetResult(HeadersOutcome.Success(prepared.Headers!));
 
-                var ready = await Task.WhenAll(pipe.Receivers.Select(r => r.Ready.Task)).ConfigureAwait(false);
+                var readyTask = Task.WhenAll(pipe.Receivers.Select(r => r.Ready.Task));
+                var senderAborted = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                bool[] ready;
+                using (senderContext.RequestAborted.Register(
+                           static state => ((TaskCompletionSource)state!).TrySetResult(), senderAborted))
+                {
+                    if (await Task.WhenAny(readyTask, senderAborted.Task).ConfigureAwait(false) != readyTask)
+                        throw new OperationCanceledException(senderContext.RequestAborted);
+                    ready = await readyTask.ConfigureAwait(false);
+                }
                 var active = new List<ReceiverSlot>();
                 for (var i = 0; i < pipe.Receivers.Length; i++)
                 {
@@ -527,7 +608,7 @@ namespace PipingServer.AspNetCore.Internal
                 if (reader is not null && multipartStream is not null)
                     await reader.CompleteAsync().ConfigureAwait(false);
                 multipartStream?.Dispose();
-                store.RemoveEstablished(pipe.Path);
+                store.RemoveEstablished(pipe.Key);
             }
         }
 
@@ -537,13 +618,12 @@ namespace PipingServer.AspNetCore.Internal
             IDisposable? Disposable,
             string? Error);
 
-        async Task<PreparedBody> PrepareBodyAsync(HttpContext senderContext)
+        async Task<PreparedBody> PrepareBodyAsync(HttpContext senderContext, CancellationToken cancellationToken)
         {
             var request = senderContext.Request;
             var xPiping = request.Headers["X-Piping"];
             var contentType = request.Headers[HeaderNames.ContentType];
-            var isMultipart = contentType.Any(v =>
-                v is not null && v.Contains("multipart/form-data", StringComparison.OrdinalIgnoreCase));
+            var isMultipart = IsMultipartFormData(contentType.ToString());
             if (!isMultipart)
             {
                 return new PreparedBody(
@@ -565,7 +645,7 @@ namespace PipingServer.AspNetCore.Internal
                 mediaType.Boundary is not { Length: > 0 } boundary)
                 return new PreparedBody(null, null, null,
                     "[ERROR] Failed to parse multipart/form-data.\n");
-            var stream = request.BodyReader.AsStream();
+            var stream = request.BodyReader.AsStream(leaveOpen: true);
             try
             {
                 var multipart = new MultipartReader(
@@ -573,7 +653,7 @@ namespace PipingServer.AspNetCore.Internal
                 {
                     BodyLengthLimit = null,
                 };
-                var section = await multipart.ReadNextSectionAsync(senderContext.RequestAborted)
+                var section = await multipart.ReadNextSectionAsync(cancellationToken)
                     .ConfigureAwait(false);
                 if (section is null)
                 {
@@ -595,7 +675,9 @@ namespace PipingServer.AspNetCore.Internal
                         ? null
                         : HeaderOrNull(section.Headers, HeaderNames.ContentDisposition),
                     xPiping);
-                return new PreparedBody(PipeReader.Create(section.Body), headers, stream, null);
+                return new PreparedBody(
+                    PipeReader.Create(section.Body, new StreamPipeReaderOptions(leaveOpen: true)),
+                    headers, stream, null);
             }
             catch (OperationCanceledException)
             {
@@ -625,7 +707,7 @@ namespace PipingServer.AspNetCore.Internal
             {
                 if (item is null)
                     continue;
-                foreach (var segment in item.Split(','))
+                foreach (var segment in SplitOutsideQuotes(item))
                 {
                     var semicolon = segment.IndexOf(';');
                     var mime = (semicolon >= 0 ? segment.Substring(0, semicolon) : segment).Trim();
@@ -635,6 +717,31 @@ namespace PipingServer.AspNetCore.Internal
                 }
             }
             return value;
+        }
+
+        static bool IsMultipartFormData(string contentType)
+            => MediaTypeHeaderValue.TryParse(contentType, out var mediaType) &&
+               mediaType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase);
+
+        static string[] SplitOutsideQuotes(string value)
+        {
+            var segments = new List<string>();
+            var inQuotes = false;
+            var start = 0;
+            for (var i = 0; i < value.Length; i++)
+            {
+                if (value[i] == '\\' && inQuotes)
+                    i++;
+                else if (value[i] == '"')
+                    inQuotes = !inQuotes;
+                else if (value[i] == ',' && !inQuotes)
+                {
+                    segments.Add(value[start..i]);
+                    start = i + 1;
+                }
+            }
+            segments.Add(value[start..]);
+            return segments.ToArray();
         }
 
         [LoggerMessage(Level = LogLevel.Information, Message = "Sender connected: path='{Path}', receivers={Receivers}")]

@@ -437,5 +437,90 @@ namespace PipingServer.AspNetCore.Tests
             using (receiverResponse)
                 Assert.AreEqual("again", receiver);
         }
+        [TestMethod]
+        public async Task NoscriptLeadingSlashPathIsNotProtocolRelativeAsync()
+        {
+            await using var app = await TestApp.CreateAsync();
+            using var source = TestUtil.Timeout();
+            using var response = await app.Client.GetAsync(
+                "/noscript?path=/attacker.example/steal&mode=file", source.Token);
+            var body = await TestUtil.ReadStringAsync(response, source.Token);
+            StringAssert.Contains(body, "action=\"/attacker.example/steal\"");
+            Assert.IsFalse(body.Contains("action=\"//", StringComparison.Ordinal));
+            StringAssert.Contains(
+                response.Headers.GetValues("Content-Security-Policy").Single(),
+                "form-action 'self'");
+        }
+
+        [TestMethod]
+        public async Task MultipleMountsAreIsolatedAsync()
+        {
+            await using var app = await TestApp.CreateAsync("/public", secondPattern: "/private");
+            using var source = TestUtil.Timeout();
+            var sender = Task.Run(async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, "/public/hello");
+                request.Content = new StringContent("secret", Encoding.UTF8, "text/plain");
+                using var response = await app.Client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, source.Token);
+                return await TestUtil.ReadStringAsync(response, source.Token);
+            }, source.Token);
+            await Task.Delay(300, source.Token);
+            // Same relative path under another mount must not connect.
+            using var privateCts = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
+            privateCts.CancelAfter(TimeSpan.FromMilliseconds(500));
+            var privateReceiver = app.Client.GetAsync(
+                "/private/hello", HttpCompletionOption.ResponseHeadersRead, privateCts.Token);
+            using var receiverResponse = await app.Client.GetAsync(
+                "/public/hello", HttpCompletionOption.ResponseHeadersRead, source.Token);
+            Assert.AreEqual("secret", await TestUtil.ReadStringAsync(receiverResponse, source.Token));
+            StringAssert.Contains(await sender, "[INFO] Sent successfully!");
+            try
+            {
+                using var privateResponse = await privateReceiver;
+                Assert.AreNotEqual("secret",
+                    await TestUtil.ReadStringAsync(privateResponse, source.Token));
+            }
+            catch (Exception e) when (e is TaskCanceledException or HttpRequestException)
+            {
+                // Expected: client cancellation surfaces differently per transport.
+            }
+        }
+
+        [TestMethod]
+        public async Task EmptyBodyAndMultipleXPipingAsync()
+        {
+            await using var app = await TestApp.CreateAsync();
+            using var source = TestUtil.Timeout();
+            var (_, receiverResponse, receiver) = await TestUtil.TransferAsync(
+                app.Client, "/empty", new ByteArrayContent(Array.Empty<byte>()), source.Token,
+                configureSender: request =>
+                {
+                    request.Headers.Add("X-Piping", "one");
+                    request.Headers.Add("X-Piping", "two");
+                });
+            using (receiverResponse)
+            {
+                Assert.AreEqual(string.Empty, receiver);
+                Assert.AreEqual(0L, receiverResponse.Content.Headers.ContentLength);
+                CollectionAssert.AreEqual(
+                    new[] { "one", "two" },
+                    receiverResponse.Headers.GetValues("X-Piping").ToArray());
+            }
+        }
+
+        [TestMethod]
+        public async Task MultipartWithoutBoundaryIsRejectedImmediatelyAsync()
+        {
+            await using var app = await TestApp.CreateAsync();
+            using var source = TestUtil.Timeout();
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/upload");
+            request.Content = new StringContent("not multipart", Encoding.UTF8, "multipart/form-data");
+            using var response = await app.Client.SendAsync(request, source.Token);
+            Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.AreEqual("[ERROR] Failed to parse multipart/form-data.\n",
+                await TestUtil.ReadStringAsync(response, source.Token));
+        }
+
     }
 }

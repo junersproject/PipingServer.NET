@@ -19,29 +19,29 @@ namespace PipingServer.AspNetCore.Tests
         public void SenderThenReceiversEstablishes()
         {
             var store = new RendezvousStore();
-            var sender = store.RegisterSender("/path", 2, Context());
+            var sender = store.RegisterSender("/path", "/path", 2, Context());
             Assert.IsNull(sender.Error);
             Assert.IsNull(sender.Established);
-            var first = store.RegisterReceiver("/path", 2, Context());
+            var first = store.RegisterReceiver("/path", "/path", 2, Context());
             Assert.IsNull(first.Established);
             Assert.IsNotNull(first.Sender);
-            var second = store.RegisterReceiver("/path", 2, Context());
+            var second = store.RegisterReceiver("/path", "/path", 2, Context());
             Assert.IsNotNull(second.Established);
             Assert.AreEqual(2, second.Established!.Receivers.Length);
             // Established path rejects newcomers until removed.
-            Assert.IsNotNull(store.RegisterReceiver("/path", 2, Context()).Error);
-            Assert.IsNotNull(store.RegisterSender("/path", 2, Context()).Error);
+            Assert.IsNotNull(store.RegisterReceiver("/path", "/path", 2, Context()).Error);
+            Assert.IsNotNull(store.RegisterSender("/path", "/path", 2, Context()).Error);
             store.RemoveEstablished("/path");
-            Assert.IsNull(store.RegisterSender("/path", 1, Context()).Error);
+            Assert.IsNull(store.RegisterSender("/path", "/path", 1, Context()).Error);
         }
 
         [TestMethod]
         public void ReceiversThenSenderEstablishes()
         {
             var store = new RendezvousStore();
-            var receiver = store.RegisterReceiver("/path", 1, Context());
+            var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
             Assert.IsNull(receiver.Sender);
-            var sender = store.RegisterSender("/path", 1, Context());
+            var sender = store.RegisterSender("/path", "/path", 1, Context());
             Assert.IsNotNull(sender.Established);
             Assert.AreEqual(1, sender.Slot!.ReceiversAtRegistration);
         }
@@ -50,35 +50,35 @@ namespace PipingServer.AspNetCore.Tests
         public void ConflictsAreRejected()
         {
             var store = new RendezvousStore();
-            Assert.IsNull(store.RegisterSender("/path", 2, Context()).Error);
+            Assert.IsNull(store.RegisterSender("/path", "/path", 2, Context()).Error);
             StringAssert.Contains(
-                store.RegisterSender("/path", 2, Context()).Error ?? string.Empty, "Another sender");
+                store.RegisterSender("/path", "/path", 2, Context()).Error ?? string.Empty, "Another sender");
             StringAssert.Contains(
-                store.RegisterReceiver("/path", 3, Context()).Error ?? string.Empty,
+                store.RegisterReceiver("/path", "/path", 3, Context()).Error ?? string.Empty,
                 "should be 2 but 3");
-            Assert.IsNull(store.RegisterReceiver("/path", 2, Context()).Error);
-            Assert.IsNull(store.RegisterReceiver("/path", 2, Context()).Error);
+            Assert.IsNull(store.RegisterReceiver("/path", "/path", 2, Context()).Error);
+            Assert.IsNull(store.RegisterReceiver("/path", "/path", 2, Context()).Error);
         }
 
         [TestMethod]
         public void UnregisterFreesPath()
         {
             var store = new RendezvousStore();
-            var sender = store.RegisterSender("/path", 1, Context());
+            var sender = store.RegisterSender("/path", "/path", 1, Context());
             store.UnregisterSender("/path", sender.Slot!);
-            var receiver = store.RegisterReceiver("/path", 1, Context());
+            var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
             Assert.IsNull(receiver.Error);
             store.UnregisterReceiver("/path", receiver.Slot!);
             // A fresh rendezvous with a different n is possible again.
-            Assert.IsNull(store.RegisterSender("/path", 3, Context()).Error);
+            Assert.IsNull(store.RegisterSender("/path", "/path", 3, Context()).Error);
         }
 
         [TestMethod]
         public void PathsAreCaseSensitive()
         {
             var store = new RendezvousStore();
-            Assert.IsNull(store.RegisterSender("/Path", 1, Context()).Error);
-            var receiver = store.RegisterReceiver("/path", 1, Context());
+            Assert.IsNull(store.RegisterSender("/Path", "/Path", 1, Context()).Error);
+            var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
             Assert.IsNull(receiver.Established);
         }
     }
@@ -89,7 +89,8 @@ namespace PipingServer.AspNetCore.Tests
         [TestMethod]
         public async Task SlowReceiverAppliesBackpressureAsync()
         {
-            var senderPipe = new Pipe();
+            var senderPipe = new Pipe(new PipeOptions(
+                pauseWriterThreshold: 16, resumeWriterThreshold: 8));
             var fastPipe = new Pipe();
             var slowPipe = new Pipe(new PipeOptions(pauseWriterThreshold: 16, resumeWriterThreshold: 8));
             var fanOut = PipeFanOut.RunAsync(
@@ -103,14 +104,17 @@ namespace PipingServer.AspNetCore.Tests
                 _ => Task.CompletedTask);
             var chunk = new byte[64];
             Array.Fill(chunk, (byte)1);
-            await senderPipe.Writer.WriteAsync(chunk);
+            var senderWrite = senderPipe.Writer.WriteAsync(chunk).AsTask();
             // Slow receiver pipe is not being read: fan-out must not advance
-            // past this chunk.
+            // past this chunk, so the sender writer itself stays blocked
+            // (a buffering implementation would let it complete).
             var completed = await Task.WhenAny(fanOut, Task.Delay(300));
             Assert.AreNotSame(fanOut, completed);
+            Assert.IsFalse(senderWrite.IsCompleted);
             var slowRead = await slowPipe.Reader.ReadAsync();
             Assert.AreEqual(64, slowRead.Buffer.Length);
             slowPipe.Reader.AdvanceTo(slowRead.Buffer.End);
+            await senderWrite;
             await senderPipe.Writer.CompleteAsync();
             Assert.AreEqual(FanOutOutcome.Completed, await fanOut);
             var fastRead = await fastPipe.Reader.ReadAsync();
@@ -178,6 +182,24 @@ namespace PipingServer.AspNetCore.Tests
             Assert.AreEqual(18443, options.HttpsPort);
             Assert.AreEqual("key.pem", options.KeyPath);
             Assert.AreEqual("crt.pem", options.CrtPath);
+        }
+
+        [TestMethod]
+        public void ParsesSpaceSeparatedBooleanAndLocalhost()
+        {
+            Assert.IsTrue(CliParser.TryParse(
+                new[]
+                {
+                    "--host", "localhost", "--enable-https", "true",
+                    "--https-port", "18443", "--key-path", "key.pem", "--crt-path", "crt.pem",
+                },
+                out var options, out var error), error);
+            Assert.IsTrue(options.HostIsLocalhost);
+            Assert.IsNull(options.Host);
+            Assert.IsTrue(options.EnableHttps);
+            Assert.IsTrue(CliParser.TryParse(
+                new[] { "--enable-https", "false" }, out var disabled, out error), error);
+            Assert.IsFalse(disabled.EnableHttps);
         }
 
         [TestMethod]

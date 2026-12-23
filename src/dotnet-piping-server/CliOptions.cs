@@ -10,6 +10,7 @@ namespace PipingServer.Tool
         public bool Help { get; init; }
         public bool Version { get; init; }
         public IPAddress? Host { get; init; }
+        public bool HostIsLocalhost { get; init; }
         public int HttpPort { get; init; } = 8080;
         public bool EnableHttps { get; init; }
         public int? HttpsPort { get; init; }
@@ -52,7 +53,16 @@ namespace PipingServer.Tool
                 bool TryBool(out bool value)
                 {
                     value = true;
-                    return inlineValue is null || bool.TryParse(inlineValue, out value);
+                    if (inlineValue is not null)
+                        return bool.TryParse(inlineValue, out value);
+                    // yargs also accepts a space-separated value:
+                    // --enable-https true / false
+                    if (i + 1 < args.Length && bool.TryParse(args[i + 1], out var spaced))
+                    {
+                        value = spaced;
+                        i++;
+                    }
+                    return true;
                 }
 
                 bool TryPort(string optionName, out int port)
@@ -83,12 +93,12 @@ namespace PipingServer.Tool
                     case "--host":
                     {
                         var raw = Value();
-                        if (raw is null || !TryParseHost(raw, out var host))
+                        if (raw is null || !TryParseHost(raw, out var host, out var isLocalhost))
                         {
                             error = "--host requires a bind address (e.g. 127.0.0.1, ::1).";
                             return false;
                         }
-                        options = options with { Host = host };
+                        options = options with { Host = host, HostIsLocalhost = isLocalhost };
                         break;
                     }
                     case "--http-port":
@@ -127,11 +137,14 @@ namespace PipingServer.Tool
             return true;
         }
 
-        static bool TryParseHost(string raw, out IPAddress? host)
+        static bool TryParseHost(string raw, out IPAddress? host, out bool isLocalhost)
         {
+            isLocalhost = raw == "localhost";
             host = raw switch
             {
-                "localhost" => IPAddress.Loopback,
+                // ListenLocalhost binds both loopbacks, like upstream's
+                // Node listen("localhost").
+                "localhost" => null,
                 "*" or "+" => null,
                 _ => IPAddress.TryParse(raw, out var parsed) ? parsed : null,
             };

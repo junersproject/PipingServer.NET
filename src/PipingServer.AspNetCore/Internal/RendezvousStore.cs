@@ -93,13 +93,15 @@ namespace PipingServer.AspNetCore.Internal
 
     internal sealed class EstablishedPipe
     {
-        public EstablishedPipe(string path, SenderSlot sender, ReceiverSlot[] receivers)
+        public EstablishedPipe(string key, string path, SenderSlot sender, ReceiverSlot[] receivers)
         {
+            Key = key;
             Path = path;
             Sender = sender;
             Receivers = receivers;
         }
 
+        public string Key { get; }
         public string Path { get; }
         public SenderSlot Sender { get; }
         public ReceiverSlot[] Receivers { get; }
@@ -146,16 +148,16 @@ namespace PipingServer.AspNetCore.Internal
         readonly Dictionary<string, Session> pending = new(StringComparer.Ordinal);
         readonly HashSet<string> established = new(StringComparer.Ordinal);
 
-        public Registration<SenderSlot> RegisterSender(string path, int receivers, HttpContext context)
+        public Registration<SenderSlot> RegisterSender(string key, string path, int receivers, HttpContext context)
         {
             lock (gate)
             {
-                if (established.Contains(path))
+                if (established.Contains(key))
                     return Registration<SenderSlot>.Failure(EstablishedMessage(path));
-                if (!pending.TryGetValue(path, out var session))
+                if (!pending.TryGetValue(key, out var session))
                 {
                     session = new Session(receivers);
-                    pending[path] = session;
+                    pending[key] = session;
                 }
                 else
                 {
@@ -166,20 +168,20 @@ namespace PipingServer.AspNetCore.Internal
                 }
                 var slot = new SenderSlot(context, session.Receivers.Count);
                 session.Sender = slot;
-                return Registration<SenderSlot>.Success(slot, TryEstablish(path, session));
+                return Registration<SenderSlot>.Success(slot, TryEstablish(key, path, session));
             }
         }
 
-        public Registration<ReceiverSlot> RegisterReceiver(string path, int receivers, HttpContext context)
+        public Registration<ReceiverSlot> RegisterReceiver(string key, string path, int receivers, HttpContext context)
         {
             lock (gate)
             {
-                if (established.Contains(path))
+                if (established.Contains(key))
                     return Registration<ReceiverSlot>.Failure(EstablishedMessage(path));
-                if (!pending.TryGetValue(path, out var session))
+                if (!pending.TryGetValue(key, out var session))
                 {
                     session = new Session(receivers);
-                    pending[path] = session;
+                    pending[key] = session;
                 }
                 else
                 {
@@ -192,17 +194,17 @@ namespace PipingServer.AspNetCore.Internal
                 session.Receivers.Add(slot);
                 var sender = session.Sender;
                 sender?.AddPendingReceiverInfo();
-                return Registration<ReceiverSlot>.Success(slot, TryEstablish(path, session), sender);
+                return Registration<ReceiverSlot>.Success(slot, TryEstablish(key, path, session), sender);
             }
         }
 
-        EstablishedPipe? TryEstablish(string path, Session session)
+        EstablishedPipe? TryEstablish(string key, string path, Session session)
         {
             if (session.Sender is null || session.Receivers.Count != session.ReceiversRequired)
                 return null;
-            pending.Remove(path);
-            established.Add(path);
-            var pipe = new EstablishedPipe(path, session.Sender, session.Receivers.ToArray());
+            pending.Remove(key);
+            established.Add(key);
+            var pipe = new EstablishedPipe(key, path, session.Sender, session.Receivers.ToArray());
             pipe.Sender.Established.TrySetResult(pipe);
             foreach (var receiver in pipe.Receivers)
                 receiver.Established.TrySetResult(pipe);
@@ -210,39 +212,39 @@ namespace PipingServer.AspNetCore.Internal
         }
 
         /// <summary>Removes a still-waiting sender (disconnect/timeout before establishment).</summary>
-        public void UnregisterSender(string path, SenderSlot slot)
+        public void UnregisterSender(string key, SenderSlot slot)
         {
             lock (gate)
             {
-                if (pending.TryGetValue(path, out var session) && ReferenceEquals(session.Sender, slot))
+                if (pending.TryGetValue(key, out var session) && ReferenceEquals(session.Sender, slot))
                 {
                     session.Sender = null;
-                    RemoveIfEmpty(path, session);
+                    RemoveIfEmpty(key, session);
                 }
             }
         }
 
         /// <summary>Removes a still-waiting receiver (disconnect/timeout before establishment).</summary>
-        public void UnregisterReceiver(string path, ReceiverSlot slot)
+        public void UnregisterReceiver(string key, ReceiverSlot slot)
         {
             lock (gate)
             {
-                if (pending.TryGetValue(path, out var session) && session.Receivers.Remove(slot))
-                    RemoveIfEmpty(path, session);
+                if (pending.TryGetValue(key, out var session) && session.Receivers.Remove(slot))
+                    RemoveIfEmpty(key, session);
             }
         }
 
-        void RemoveIfEmpty(string path, Session session)
+        void RemoveIfEmpty(string key, Session session)
         {
             if (session.Sender is null && session.Receivers.Count == 0)
-                pending.Remove(path);
+                pending.Remove(key);
         }
 
         /// <summary>Ends an established transfer, making the path reusable.</summary>
-        public void RemoveEstablished(string path)
+        public void RemoveEstablished(string key)
         {
             lock (gate)
-                established.Remove(path);
+                established.Remove(key);
         }
 
         static string EstablishedMessage(string path)

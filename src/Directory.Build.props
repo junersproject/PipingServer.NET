@@ -4,6 +4,7 @@
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageTags>piping-server</PackageTags>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <IncludeSymbols>true</IncludeSymbols>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/junersproject/PipingServer.NET</PackageProjectUrl>
     <RepositoryUrl>https://github.com/junersproject/PipingServer.NET.git</RepositoryUrl>

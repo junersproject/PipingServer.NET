@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Linq;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
@@ -47,7 +48,8 @@ namespace PipingServer.AspNetCore.Internal
             Func<FanOutReceiver, Task> onReceiverAborted)
         {
             var active = new List<FanOutReceiver>(receivers);
-            CancellationTokenSource? currentRead = null;
+            // Holder so abort callbacks can publish/read it with Volatile.
+            var currentRead = new CancellationTokenSource?[1];
             var registrations = new List<CancellationTokenRegistration>();
             foreach (var receiver in receivers)
             {
@@ -55,7 +57,7 @@ namespace PipingServer.AspNetCore.Internal
                 {
                     try
                     {
-                        currentRead?.Cancel();
+                        Volatile.Read(ref currentRead[0])?.Cancel();
                     }
                     catch (ObjectDisposedException)
                     {
@@ -73,7 +75,12 @@ namespace PipingServer.AspNetCore.Internal
                     ReadResult result;
                     using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(senderAborted))
                     {
-                        currentRead = readCts;
+                        Volatile.Write(ref currentRead[0], readCts);
+                        // Close the lost-wakeup window: a receiver that
+                        // aborted before currentRead was assigned saw null
+                        // in its callback, so re-check here.
+                        if (active.Any(r => r.Aborted.IsCancellationRequested))
+                            readCts.Cancel();
                         try
                         {
                             result = await reader.ReadAsync(readCts.Token).ConfigureAwait(false);
@@ -86,7 +93,7 @@ namespace PipingServer.AspNetCore.Internal
                         }
                         finally
                         {
-                            currentRead = null;
+                            Volatile.Write(ref currentRead[0], null);
                         }
                     }
                     var buffer = result.Buffer;
@@ -106,7 +113,7 @@ namespace PipingServer.AspNetCore.Internal
                                 {
                                     foreach (var segment in buffer)
                                         active[i].Writer.Write(segment.Span);
-                                    flushes[i] = FlushAsync(active[i]);
+                                    flushes[i] = FlushAsync(active[i], senderAborted);
                                 }
                                 catch (Exception)
                                 {
@@ -126,6 +133,8 @@ namespace PipingServer.AspNetCore.Internal
                             {
                                 // Per-receiver failures are handled just below.
                             }
+                            if (senderAborted.IsCancellationRequested)
+                                throw new OperationCanceledException(senderAborted);
                             for (var i = active.Count - 1; i >= 0; i--)
                             {
                                 if (flushes[i] is null || flushes[i]!.IsFaulted || flushes[i]!.IsCanceled)
@@ -171,9 +180,11 @@ namespace PipingServer.AspNetCore.Internal
                 return active.Count > 0;
             }
 
-            static async Task FlushAsync(FanOutReceiver receiver)
+            static async Task FlushAsync(FanOutReceiver receiver, CancellationToken senderAborted)
             {
-                var result = await receiver.Writer.FlushAsync(receiver.Aborted).ConfigureAwait(false);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                    receiver.Aborted, senderAborted);
+                var result = await receiver.Writer.FlushAsync(linked.Token).ConfigureAwait(false);
                 if (result.IsCanceled || result.IsCompleted)
                     throw new OperationCanceledException(receiver.Aborted);
             }

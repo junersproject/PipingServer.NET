@@ -30,7 +30,8 @@ namespace PipingServer.AspNetCore.Tests
         public static async Task<TestApp> CreateAsync(
             string? pattern = null,
             Action<PipingServerOptions>? configure = null,
-            bool useKestrel = false)
+            bool useKestrel = false,
+            string? secondPattern = null)
         {
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -54,6 +55,8 @@ namespace PipingServer.AspNetCore.Tests
             builder.Services.AddPipingServer(configure);
             var app = builder.Build();
             app.MapPipingServer(pattern);
+            if (secondPattern is not null)
+                app.MapPipingServer(secondPattern);
             await app.StartAsync();
             HttpClient client;
             if (useKestrel)

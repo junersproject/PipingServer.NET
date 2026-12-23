@@ -75,7 +75,6 @@ namespace PipingServer.AspNetCore.Tests
                 await survivorResponse.Content.ReadAsStreamAsync(source.Token);
             Assert.AreEqual("first-", await ReadExactlyStringAsync(survivorStream, 6, source.Token));
             await aborting;
-            await Task.Delay(300, source.Token);
             gate.SetResult();
             Assert.AreEqual("second", await ReadExactlyStringAsync(survivorStream, 6, source.Token));
             var senderBody = await sender;
@@ -112,6 +111,99 @@ namespace PipingServer.AspNetCore.Tests
             StringAssert.Contains(senderBody, "[INFO] A receiver aborted.\n");
             StringAssert.Contains(senderBody, "[INFO] All receiver(s) was/were aborted halfway.\n");
             gate.TrySetResult();
+        }
+
+        [TestMethod]
+        public async Task SlowReceiverBackpressuresSenderOverHttpAsync()
+        {
+            await using var app = await TestApp.CreateAsync(useKestrel: true);
+            using var source = TestUtil.Timeout(30);
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var firstChunk = new byte[32 * 1024 * 1024];
+            Array.Fill(firstChunk, (byte)1);
+            var content = new LargeGatedContent(firstChunk, gate.Task);
+            var sender = Task.Run(async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, "/backpressure?n=2");
+                request.Content = content;
+                using var response = await app.Client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, source.Token);
+                return await TestUtil.ReadStringAsync(response, source.Token);
+            }, source.Token);
+            // Fast receiver drains continuously.
+            var fast = Task.Run(async () =>
+            {
+                using var response = await app.Client.GetAsync(
+                    "/backpressure?n=2", HttpCompletionOption.ResponseHeadersRead, source.Token);
+                await using var stream = await response.Content.ReadAsStreamAsync(source.Token);
+                var buffer = new byte[64 * 1024];
+                long total = 0;
+                int read;
+                while ((read = await stream.ReadAsync(buffer, source.Token)) > 0)
+                    total += read;
+                return total;
+            }, source.Token);
+            // Slow receiver takes the headers and then does not read.
+            using var slowResponse = await app.Client.GetAsync(
+                "/backpressure?n=2", HttpCompletionOption.ResponseHeadersRead, source.Token);
+            Assert.AreEqual(HttpStatusCode.OK, slowResponse.StatusCode);
+            // The sender upload must stall: the server may not advance past
+            // what the slow receiver has accepted.
+            var firstWrite = await Task.WhenAny(
+                content.FirstWriteCompleted, Task.Delay(TimeSpan.FromSeconds(2), source.Token));
+            Assert.AreNotSame(content.FirstWriteCompleted, firstWrite,
+                "Sender upload completed despite the slow receiver not reading.");
+            // Let the slow receiver drain; the upload then proceeds.
+            var slow = Task.Run(async () =>
+            {
+                await using var stream = await slowResponse.Content.ReadAsStreamAsync(source.Token);
+                var buffer = new byte[64 * 1024];
+                long total = 0;
+                int read;
+                while ((read = await stream.ReadAsync(buffer, source.Token)) > 0)
+                    total += read;
+                return total;
+            }, source.Token);
+            await content.FirstWriteCompleted.WaitAsync(source.Token);
+            gate.SetResult();
+            Assert.AreEqual((long)firstChunk.Length + 4, await fast);
+            Assert.AreEqual((long)firstChunk.Length + 4, await slow);
+            StringAssert.Contains(await sender, "[INFO] Sent successfully!\n");
+        }
+
+        sealed class LargeGatedContent : HttpContent
+        {
+            readonly byte[] first;
+            readonly Task gate;
+            readonly TaskCompletionSource firstWriteCompleted =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public LargeGatedContent(byte[] first, Task gate)
+            {
+                this.first = first;
+                this.gate = gate;
+            }
+
+            public Task FirstWriteCompleted => firstWriteCompleted.Task;
+
+            protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+                => await SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+            protected override async Task SerializeToStreamAsync(
+                Stream stream, TransportContext? context, CancellationToken cancellationToken)
+            {
+                await stream.WriteAsync(first, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                firstWriteCompleted.TrySetResult();
+                await gate.WaitAsync(cancellationToken);
+                await stream.WriteAsync(Encoding.UTF8.GetBytes("tail"), cancellationToken);
+            }
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 0;
+                return false;
+            }
         }
 
         [TestMethod]

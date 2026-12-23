@@ -6,6 +6,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>piping-server</ToolCommandName>
     <IsAotCompatible>true</IsAotCompatible>
+    <IncludeSymbols>false</IncludeSymbols>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PipingServer.AspNetCore\PipingServer.AspNetCore.csproj" />

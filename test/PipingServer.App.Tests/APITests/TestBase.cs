@@ -48,20 +48,20 @@ namespace PipingServer.App.APITests
             var FileData = Encoding.UTF8.GetBytes(message);
             await PostAndGetMultipartTestFileSimpleAsync(Client, SendUri, FileName, MediaType, FileData, Token);
         }
-        [Description("piping-server の /version を取得する")]
+        /// <summary>piping-server の /version を取得する</summary>
         protected async Task _GetVersionAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
             var Version = await Client.GetVersionAsync(Token);
             Trace.WriteLine(Version);
         }
 
-        [Description("piping-server の ルート(トップページ) を取得する")]
+        /// <summary>piping-server の ルート(トップページ) を取得する</summary>
         protected async Task _GetRootAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
             var BodyText = await Client.GetRootPageAsync(Token);
             Trace.WriteLine(BodyText);
         }
-        [Description("piping-server の /help の取得を試みる。")]
+        /// <summary>piping-server の /help の取得を試みる。</summary>
         protected async Task GetHelpAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
             var BodyText = await Client.GetHelpAsync(Token);
@@ -74,8 +74,11 @@ namespace PipingServer.App.APITests
         }
         protected async Task _PostRootAsync(IPipingServerClient Client, CancellationToken Token = default)
         {
-            var BodyText = await Client.GetTextAsync("/", HttpMethod.Post, Token);
-            Trace.WriteLine(BodyText);
+            // "/" is a reserved path in upstream piping-server: sending to it is a 400 error.
+            var e = await Assert.ThrowsExactlyAsync<SimpleHttpResponseException>(
+                async () => await Client.GetTextAsync("/", HttpMethod.Post, Token));
+            Assert.AreEqual(HttpStatusCode.BadRequest, e.StatusCode);
+            Trace.WriteLine(e.Message);
         }
         /// <summary>
         /// リモート名の解決に失敗

@@ -2,8 +2,8 @@
 using System.Diagnostics;
 using System.Net.Http;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -15,26 +15,33 @@ using Microsoft.Extensions.DependencyInjection;
 namespace PipingServer.App.APITests
 {
     [TestClass]
-    public class ServiceAPITests : TestBase
+    public partial class ServiceAPITests : TestBase
     {
         IServiceProvider Provider = null!;
+        IHost Host = null!;
         [TestInitialize]
         public void Initialize()
         {
-            var builder = WebHost.CreateDefaultBuilder()
+            Host = Microsoft.Extensions.Hosting.Host.CreateDefaultBuilder(Array.Empty<string>())
                 .ConfigureLogging(logging =>
                 {
                     if (!Debugger.IsAttached)
                         logging.ClearProviders();
                 })
-                .UseStartup<Startup>();
-            var server = new TestServer(builder);
+                .ConfigureWebHost(webBuilder =>
+                {
+                    webBuilder.UseTestServer();
+                    webBuilder.UseStartup<Startup>();
+                })
+                .Build();
+            Host.Start();
+            // The TestServer is owned by the Host; do not also register it in
+            // the client provider, or it would be disposed twice.
+            var server = Host.GetTestServer();
             var services = new ServiceCollection();
             services
-                .AddSingleton(server);
-            services
-                .AddHttpClient(Options.DefaultName, (Provider,HttpClient) => HttpClient.BaseAddress = Provider.GetRequiredService<TestServer>().BaseAddress)
-                .ConfigurePrimaryHttpMessageHandler(Provider => Provider.GetRequiredService<TestServer>().CreateHandler());
+                .AddHttpClient(Options.DefaultName, HttpClient => HttpClient.BaseAddress = server.BaseAddress)
+                .ConfigurePrimaryHttpMessageHandler(() => server.CreateHandler());
             Provider = services.BuildServiceProvider();
         }
         protected IPipingServerClient CreateClient() => new PipingServerClient(Provider.GetRequiredService<IHttpClientFactory>(), Options.Create(new PipingServerClientOptions()));
@@ -43,6 +50,8 @@ namespace PipingServer.App.APITests
         {
             if(Provider is IDisposable Disposable)
                 Disposable.Dispose();
+            Host?.StopAsync().GetAwaiter().GetResult();
+            Host?.Dispose();
         }
         [TestMethod, TestCategory("Example")]
         public async Task PutAndOneGetAsync()

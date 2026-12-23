@@ -28,6 +28,70 @@ namespace PipingServer.Core.Streams.Tests
             Assert.AreEqual(Message, Reader.ReadLine());
         }
 
+        /// <summary>
+        /// The slowest receiver applies backpressure: WriteAsync does not
+        /// complete until every receiver has accepted the chunk, so the
+        /// body is streamed through instead of buffered as a whole.
+        /// </summary>
+        [TestMethod, TestCategory("ShortTime")]
+        public async Task SlowReceiverAppliesBackpressureAsync()
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var fast = new MemoryStream();
+            using var slow = new GatedStream(gate.Task);
+            using var piping = new PipingStream(fast, slow);
+            var write = piping.WriteAsync(new byte[] { 1, 2, 3 }).AsTask();
+            try
+            {
+                var completed = await Task.WhenAny(write, Task.Delay(TimeSpan.FromMilliseconds(200)));
+                Assert.AreNotSame(write, completed, "WriteAsync completed before the slow receiver accepted the chunk.");
+            }
+            finally
+            {
+                gate.TrySetResult(true);
+            }
+            await write;
+            Assert.AreEqual(3L, fast.Length);
+            Assert.AreEqual(3L, slow.Length);
+        }
+        /// <summary>
+        /// FlushAsync also waits for every receiver (regression test: it used
+        /// to return without awaiting the receiver flushes).
+        /// </summary>
+        [TestMethod, TestCategory("ShortTime")]
+        public async Task FlushAsyncWaitsForSlowReceiverAsync()
+        {
+            var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var fast = new MemoryStream();
+            using var slow = new GatedStream(gate.Task);
+            using var piping = new PipingStream(fast, slow);
+            var flush = piping.FlushAsync();
+            try
+            {
+                var completed = await Task.WhenAny(flush, Task.Delay(TimeSpan.FromMilliseconds(200)));
+                Assert.AreNotSame(flush, completed, "FlushAsync completed before the slow receiver flushed.");
+            }
+            finally
+            {
+                gate.TrySetResult(true);
+            }
+            await flush;
+        }
+        sealed class GatedStream : MemoryStream
+        {
+            readonly Task gate;
+            public GatedStream(Task gate) => this.gate = gate;
+            public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, System.Threading.CancellationToken cancellationToken = default)
+            {
+                await gate.WaitAsync(cancellationToken);
+                await base.WriteAsync(buffer, cancellationToken);
+            }
+            public override async Task FlushAsync(System.Threading.CancellationToken cancellationToken)
+            {
+                await gate.WaitAsync(cancellationToken);
+                await base.FlushAsync(cancellationToken);
+            }
+        }
         [TestMethod, TestCategory("ShortTime")]
         public void PipingStreamSyncTest()
         {

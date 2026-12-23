@@ -24,8 +24,6 @@ namespace PipingServer.Mvc.Commands
         /// </summary>
         /// <returns></returns>
         [HttpGet(DefaultPath.Root)]
-        [HttpPost(DefaultPath.Root)]
-        [HttpPut(DefaultPath.Root)]
         public IActionResult Index() => Content(Properties.Resources.Index.Replace("${VERSION}", Options.Version), $"text/html; charset={Options.EncodingName}", Options.Encoding);
         /// <summary>
         /// ヘルプ
@@ -36,7 +34,8 @@ namespace PipingServer.Mvc.Commands
         {
             var Request = HttpContext.Request;
             var RequestBaseUri = $"{Request.Scheme}://{Request.Host}{Request.PathBase}";
-            return Content(GetHelpText(RequestBaseUri, GetVersion()), $"text/plain; chaset={Options.EncodingName}", Options.Encoding);
+            HttpContext.Response.Headers["Access-Control-Allow-Origin"] = "*";
+            return Content(GetHelpText(RequestBaseUri, GetVersion()), "text/plain", Options.Encoding);
         }
         internal static string GetHelpText(string url, Version version)
             => $@"Help for piping-server {version}
@@ -68,13 +67,26 @@ curl {url}/mypath | openssl aes-256-cbc -d";
         /// </summary>
         /// <returns></returns>
         [HttpGet(DefaultPath.Version)]
-        public IActionResult Version() => Content(GetVersion().ToString(), "text/plain");
+        public IActionResult Version()
+        {
+            HttpContext.Response.Headers["Access-Control-Allow-Origin"] = "*";
+            return Content(GetVersion().ToString() + "\n", "text/plain");
+        }
         /// <summary>
         /// favicon
         /// </summary>
         /// <returns></returns>
         [HttpGet(DefaultPath.Favicon)]
         public IActionResult Favicon()
+        {
+            return StatusCode(204);
+        }
+        /// <summary>
+        /// noscript ページ（本家にはあるが未実装。予約パスとしてパイプには使わせない）
+        /// </summary>
+        /// <returns></returns>
+        [HttpGet(DefaultPath.Noscript)]
+        public IActionResult Noscript()
         {
             return NotFound();
         }
@@ -91,6 +103,10 @@ curl {url}/mypath | openssl aes-256-cbc -d";
         /// エラーアクセスパターン
         /// </summary>
         /// <returns></returns>
+        [HttpPost(DefaultPath.Root)]
+        [HttpPut(DefaultPath.Root)]
+        [HttpPost(DefaultPath.Noscript)]
+        [HttpPut(DefaultPath.Noscript)]
         [HttpPost(DefaultPath.Version)]
         [HttpPut(DefaultPath.Version)]
         [HttpPost(DefaultPath.Favicon)]
@@ -102,7 +118,8 @@ curl {url}/mypath | openssl aes-256-cbc -d";
         public IActionResult ErrorAccess()
         {
             var RelativeUri = HttpContext.Request.Path;
-            var Message = $"Cannot send to a reserved path '{RelativeUri}'. (e.g. '/mypath123')";
+            HttpContext.Response.Headers["Access-Control-Allow-Origin"] = "*";
+            var Message = $"Cannot send to the reserved path '{RelativeUri}'. (e.g. '/mypath123')";
             Logger.LogError(Message);
             return BadRequest($"[ERROR] {Message}\n");
         }

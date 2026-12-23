@@ -15,8 +15,8 @@ namespace PipingServer.Mvc.Converters.Tests
             var Headers = new Dictionary<string, StringValues>();
             var Body = new MemoryStream();
             var (_Headers, _Body) = await DefaultStreamConverter.GetStreamAsync(Headers, Body);
-            Assert.AreEqual(Headers, _Headers);
-            Assert.AreEqual(Body, _Body);
+            Assert.AreSame(Headers, _Headers);
+            Assert.AreSame(Body, _Body);
         }
     }
 }

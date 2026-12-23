@@ -33,7 +33,7 @@ namespace PipingServer.App.APITests
             services.AddTransient<IPipingServerClient, PipingServerClient>();
             return services.BuildServiceProvider();
         }
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         public async Task PutAndOneGetExampleAsync(Uri pipingServerUrl)
         {
             try
@@ -60,7 +60,7 @@ namespace PipingServer.App.APITests
                 throw;
             }
         }
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         public async Task PostAndOneGetTextMultipartExampleAsync(Uri pipingServerUrl)
         {
             try
@@ -82,7 +82,7 @@ namespace PipingServer.App.APITests
                 throw;
             }
         }
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         public async Task PostAndOneGetFileMultipartExampleAsync(Uri pipingServerUrl)
         {
             try
@@ -104,7 +104,7 @@ namespace PipingServer.App.APITests
                 throw;
             }
         }
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         public async Task GetVersionExampleAsync(Uri pipingServerUrl)
         {
             try
@@ -127,7 +127,7 @@ namespace PipingServer.App.APITests
             }
         }
 
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         [Description("piping-server の / を取得する")]
         public async Task GetRootExampleAsync(Uri pipingServerUri)
         {
@@ -150,7 +150,7 @@ namespace PipingServer.App.APITests
                 throw;
             }
         }
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         [Description("piping-server の /help の取得を試みる。")]
         public async Task GetHelpExampleAsync(Uri pipingServerUri)
         {
@@ -173,7 +173,7 @@ namespace PipingServer.App.APITests
                 throw;
             }
         }
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         public async Task OptionsRootExampleAsync(Uri pipingServerUri)
         {
             try
@@ -195,7 +195,7 @@ namespace PipingServer.App.APITests
                 throw;
             }
         }
-        [TestMethod, TestCategory("Example"), DynamicData(nameof(OriginPipingServerUrls))]
+        [TestMethod, TestCategory("External"), DynamicData(nameof(OriginPipingServerUrls))]
         public async Task PostRootExampleAsync(Uri pipingServerUri)
         {
             try

@@ -11,7 +11,11 @@ namespace PipingServer.Client
         protected abstract IHttpClientFactory HttpClientFactory { get; }
         protected abstract PipingServerClientOptions Options { get; }
         public HttpClient CreateClient() => HttpClientFactory.CreateClient(Options.DefaultName);
-        public Task<HttpResponseMessage> SendAsync(HttpRequestMessage Message, HttpCompletionOption CompletionOption, CancellationToken Token) => CreateClient().SendAsync(Message, CompletionOption, Token);
+        public async Task<HttpResponseMessage> SendAsync(HttpRequestMessage Message, HttpCompletionOption CompletionOption, CancellationToken Token)
+        {
+            using var client = CreateClient();
+            return await client.SendAsync(Message, CompletionOption, Token);
+        }
         public async Task<HttpResponseMessageResult> RequestAsync(string requestKey, HttpMethod HttpMethod, HttpContent? Content = null, HttpRequestHeaders? Headers = null, CancellationToken Token = default)
         {
             var Disposable = DisposableList.Create();

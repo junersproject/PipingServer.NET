@@ -118,6 +118,7 @@ curl {url}/mypath | openssl aes-256-cbc -d";
         public IActionResult ErrorAccess()
         {
             var RelativeUri = HttpContext.Request.Path;
+            HttpContext.Response.Headers["Access-Control-Allow-Origin"] = "*";
             var Message = $"Cannot send to the reserved path '{RelativeUri}'. (e.g. '/mypath123')";
             Logger.LogError(Message);
             return BadRequest($"[ERROR] {Message}\n");

@@ -54,14 +54,16 @@ namespace PipingServer.Mvc.Converters
             };
             if ((await reader.ReadNextSectionAsync(Token)) is MultipartSection section)
             {
-                // X-Piping is specified on the outer request, not on the part.
+                // X-Piping is specified on the outer request, not on the part,
+                // so it is applied after the part headers and wins over a
+                // part-level X-Piping instead of colliding with it.
                 var hasXPiping = Headers.TryGetValue("X-Piping", out var xPiping);
                 Headers.Clear();
-                if (hasXPiping)
-                    Headers["X-Piping"] = xPiping;
                 if (section.Headers is not null)
                     foreach (var h in section.Headers)
-                        Headers.Add(h.Key, h.Value);
+                        Headers[h.Key] = h.Value;
+                if (hasXPiping)
+                    Headers["X-Piping"] = xPiping;
                 return (Headers, section.Body);
             }
             throw new InvalidOperationException(NoDataStream);

@@ -22,7 +22,7 @@ namespace PipingServer.App.APITests
         [TestInitialize]
         public void Initialize()
         {
-            Host = new HostBuilder()
+            Host = Microsoft.Extensions.Hosting.Host.CreateDefaultBuilder(Array.Empty<string>())
                 .ConfigureLogging(logging =>
                 {
                     if (!Debugger.IsAttached)
@@ -35,13 +35,13 @@ namespace PipingServer.App.APITests
                 })
                 .Build();
             Host.Start();
+            // The TestServer is owned by the Host; do not also register it in
+            // the client provider, or it would be disposed twice.
             var server = Host.GetTestServer();
             var services = new ServiceCollection();
             services
-                .AddSingleton(server);
-            services
-                .AddHttpClient(Options.DefaultName, (Provider,HttpClient) => HttpClient.BaseAddress = Provider.GetRequiredService<TestServer>().BaseAddress)
-                .ConfigurePrimaryHttpMessageHandler(Provider => Provider.GetRequiredService<TestServer>().CreateHandler());
+                .AddHttpClient(Options.DefaultName, HttpClient => HttpClient.BaseAddress = server.BaseAddress)
+                .ConfigurePrimaryHttpMessageHandler(() => server.CreateHandler());
             Provider = services.BuildServiceProvider();
         }
         protected IPipingServerClient CreateClient() => new PipingServerClient(Provider.GetRequiredService<IHttpClientFactory>(), Options.Create(new PipingServerClientOptions()));
@@ -50,6 +50,7 @@ namespace PipingServer.App.APITests
         {
             if(Provider is IDisposable Disposable)
                 Disposable.Dispose();
+            Host?.StopAsync().GetAwaiter().GetResult();
             Host?.Dispose();
         }
         [TestMethod, TestCategory("Example")]

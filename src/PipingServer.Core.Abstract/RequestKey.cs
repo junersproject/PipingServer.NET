@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Globalization;
 using System.Linq;
 using Microsoft.AspNetCore.Http;
 
@@ -26,7 +27,7 @@ namespace PipingServer.Core
             this.Query = Query;
             if (Query.TryGetValue("n", out var _n))
             {
-                if (!int.TryParse(_n, out var __n))
+                if (!int.TryParse(_n.ToString(), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var __n))
                     throw new InvalidOperationException("Invalid \"n\" query parameter");
                 Receivers = __n;
             }

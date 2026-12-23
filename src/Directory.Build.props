@@ -3,7 +3,8 @@
     <IsPackable>true</IsPackable>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageTags>piping-server</PackageTags>
-    <Description>Streaming data transfer server over HTTP/HTTPS: a .NET port of piping-server.</Description>
+    <Description>Streaming data transfer over HTTP/HTTPS: a .NET port of piping-server.</Description>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/junersproject/PipingServer.NET</PackageProjectUrl>
     <RepositoryUrl>https://github.com/junersproject/PipingServer.NET.git</RepositoryUrl>
@@ -12,7 +13,7 @@
   <ItemGroup>
     <None Include="..\..\README.md">
       <Pack>True</Pack>
-      <PackagePath>\</PackagePath>
+      <PackagePath>/</PackagePath>
     </None>
   </ItemGroup>
   <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props','$(MSBuildThisFileDirectory)../'))"  />

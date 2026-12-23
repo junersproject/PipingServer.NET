@@ -130,6 +130,7 @@ namespace PipingServer.Mvc.Pipe
             Response.StatusCode = 200;
             foreach (var kv in DefaultOptions)
                 Response.Headers[kv.Key] = kv.Value;
+            Response.Headers["Vary"] = "Access-Control-Request-Private-Network";
             // Private Network Access preflights
             if (HttpContext.Request.Headers.TryGetValue("Access-Control-Request-Private-Network", out var privateNetwork) && privateNetwork == "true")
                 Response.Headers["Access-Control-Allow-Private-Network"] = "true";

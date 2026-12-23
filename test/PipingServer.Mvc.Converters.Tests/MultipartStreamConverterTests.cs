@@ -74,6 +74,29 @@ namespace PipingServer.Mvc.Converters.Tests
                     {"Content-Disposition", "form-data; name=\"multilined\"" },
                 }, Encoding.GetBytes(TrimAllLines(
                        "line 1\r\nline 2\r\nline 3")));
+                // Outer X-Piping is kept and wins over a part-level X-Piping
+                // (used to throw ArgumentException on the duplicate key).
+                yield return GetStreamAsyncTest(
+                    new MultipartStreamConverter(OptionsCreate(new MultipartStreamConverterOption
+                    {
+                    })), new HeaderDictionary(Compare)
+                {
+                    { "Content-Type", "multipart/form-data; boundary=---------------------------41952539122868" },
+                    { "X-Piping", "outer" },
+                }, StringToStream(TrimAllLines(
+                    @"-----------------------------41952539122868
+                    Content-Disposition: form-data; name=""file""
+                    Content-Type: text/plain
+                    X-Piping: inner
+
+                    hello
+                    -----------------------------41952539122868--"))
+                , new HeaderDictionary(Compare)
+                {
+                    {"Content-Disposition", "form-data; name=\"file\"" },
+                    {"Content-Type", "text/plain" },
+                    {"X-Piping", "outer" },
+                }, Encoding.GetBytes("hello"));
                 static object[] GetStreamAsyncTest(MultipartStreamConverter Converter, IHeaderDictionary Headers, Stream Body, IEnumerableHeader ExpectedHeaders, byte[] ExpectedBody)
                     => new object[] { Converter, Headers, Body, ExpectedHeaders, ExpectedBody };
             }

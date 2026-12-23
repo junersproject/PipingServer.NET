@@ -44,10 +44,11 @@ namespace PipingServer.Mvc.Infrastructure
             }
             if (Result.Headers is IHeaderDictionary Headers)
                 foreach (var kv in Headers.ToList())
-                    if (AllowHeaders.Contains(kv.Key.ToLower()))
+                    if (AllowHeaders.Contains(kv.Key))
                     {
-                        Response.Headers[kv.Key] = RewriteContentType(kv.Key, kv.Value);
-                        logger.LogInformation($"{Result.PipeType} SET HEADER: {kv.Key}: {kv.Value}");
+                        var value = RewriteContentType(kv.Key, kv.Value);
+                        Response.Headers[kv.Key] = value;
+                        logger.LogInformation($"{Result.PipeType} SET HEADER: {kv.Key}: {value}");
                     }
         }
         // Upstream piping-server rewrites text/html to text/plain so transferred
@@ -56,12 +57,21 @@ namespace PipingServer.Mvc.Infrastructure
         {
             if (!string.Equals(Key, "content-type", StringComparison.OrdinalIgnoreCase))
                 return Value;
-            var text = Value.ToString();
-            var semicolon = text.IndexOf(';');
-            var mime = (semicolon >= 0 ? text.Substring(0, semicolon) : text).Trim();
-            if (!string.Equals(mime, "text/html", StringComparison.OrdinalIgnoreCase))
-                return Value;
-            return "text/plain" + (semicolon >= 0 ? text.Substring(semicolon) : string.Empty);
+            // Inspect every value (and every comma-combined segment) so a
+            // duplicated "text/html" cannot slip past the rewrite.
+            foreach (var item in Value)
+            {
+                if (item is null)
+                    continue;
+                foreach (var segment in item.Split(','))
+                {
+                    var semicolon = segment.IndexOf(';');
+                    var mime = (semicolon >= 0 ? segment.Substring(0, semicolon) : segment).Trim();
+                    if (string.Equals(mime, "text/html", StringComparison.OrdinalIgnoreCase))
+                        return "text/plain" + (semicolon >= 0 ? segment.Substring(semicolon) : string.Empty);
+                }
+            }
+            return Value;
         }
         public async Task ExecuteAsync(ActionContext context, PipelineStreamResult result)
         {

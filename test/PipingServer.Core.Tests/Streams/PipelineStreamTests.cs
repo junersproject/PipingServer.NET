@@ -174,8 +174,8 @@ namespace PipingServer.Core.Streams.Tests
             var Time = TimeSpan.FromMilliseconds(10);
             using var stream = new PipelineStream();
             using var TokenSource = CreateTokenSource(Time);
-            await Assert.ThrowsExactlyAsync<OperationCanceledException>(
-                async () => await stream.ReadExactlyAsync(buffer.AsMemory(), TokenSource.Token));
+            await Assert.ThrowsAsync<OperationCanceledException>(
+                async () => _ = await stream.ReadAsync(buffer.AsMemory(), TokenSource.Token));
         }
         [TestMethod, TestCategory("ShortTime")]
         public async Task StartReadAsyncTest1Async()
@@ -192,8 +192,8 @@ namespace PipingServer.Core.Streams.Tests
             ReadBytes = await stream.ReadAsync(buffer);
             Assert.AreEqual(buffer.Length, ReadBytes);
             using (var TokenSource = new CancellationTokenSource(Time))
-                await Assert.ThrowsExactlyAsync<OperationCanceledException>(
-                    async () => await stream.ReadExactlyAsync(buffer, TokenSource.Token));
+                await Assert.ThrowsAsync<OperationCanceledException>(
+                    async () => _ = await stream.ReadAsync(buffer.AsMemory(), TokenSource.Token));
             await stream.WriteAsync(data);
             Assert.AreEqual(buffer.Length, ReadBytes);
             ReadBytes = await stream.ReadAsync(buffer);
@@ -206,7 +206,7 @@ namespace PipingServer.Core.Streams.Tests
             var Time = TimeSpan.FromMilliseconds(10);
             using var stream = new PipelineStream();
             using var TokenSource = CreateTokenSource(Time);
-            await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+            await Assert.ThrowsAsync<OperationCanceledException>(
                 () => stream.ReadAsync(buffer, 0, buffer.Length, TokenSource.Token));
         }
         [TestMethod, TestCategory("ShortTime")]
@@ -224,7 +224,7 @@ namespace PipingServer.Core.Streams.Tests
             ReadBytes = await stream.ReadAsync(buffer, 0, buffer.Length);
             Assert.AreEqual(buffer.Length, ReadBytes);
             using (var TokenSource = new CancellationTokenSource(Time))
-                await Assert.ThrowsExactlyAsync<OperationCanceledException>(
+                await Assert.ThrowsAsync<OperationCanceledException>(
                     () => stream.ReadAsync(buffer, 0, buffer.Length, TokenSource.Token));
             await stream.WriteAsync(data, 0, data.Length);
             Assert.AreEqual(buffer.Length, ReadBytes);

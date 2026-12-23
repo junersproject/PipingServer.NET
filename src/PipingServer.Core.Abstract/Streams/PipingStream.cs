@@ -24,6 +24,7 @@ namespace PipingServer.Core.Streams
                 PipeFlushAsync += FlushAsync;
                 disposable = Disposable.Create(() =>
                 {
+                    PipeWriteByte -= ByteWrite;
                     PipeWrite -= Write;
                     PipeWriteAsync -= WriteAsync;
                     PipeFlush -= Flush;
@@ -95,13 +96,29 @@ namespace PipingServer.Core.Streams
         event PipeFlushAsyncEventHandler? PipeFlushAsync;
         public override async Task FlushAsync(CancellationToken cancellationToken)
         {
-            if (PipeFlushAsync is null)
+            // Capture once: a receiver disconnecting on another thread may
+            // unsubscribe between a null check and GetInvocationList().
+            var handlers = PipeFlushAsync;
+            if (handlers is null)
                 return;
-            var Tasks = PipeFlushAsync.GetInvocationList()
-                .OfType<PipeFlushAsyncEventHandler>()
-                .Select(x => x.Invoke(cancellationToken))
-                .ToArray();
+            var Tasks = new List<Task>();
+            List<Exception>? errors = null;
+            foreach (var handler in handlers.GetInvocationList().OfType<PipeFlushAsyncEventHandler>())
+            {
+                try
+                {
+                    Tasks.Add(handler.Invoke(cancellationToken));
+                }
+                catch (Exception e)
+                {
+                    // Keep invoking/awaiting the rest so no started flush is
+                    // left unobserved.
+                    (errors ??= new List<Exception>()).Add(e);
+                }
+            }
             await Task.WhenAll(Tasks);
+            if (errors is not null)
+                throw new AggregateException(errors);
         }
         #endregion
         #region seek is not support
@@ -139,15 +156,32 @@ namespace PipingServer.Core.Streams
         event PipeWriteAsyncEventHandler? PipeWriteAsync;
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            if (PipeWriteAsync is null)
+            // Capture once: a receiver disconnecting on another thread may
+            // unsubscribe between a null check and GetInvocationList().
+            var handlers = PipeWriteAsync;
+            if (handlers is null)
                 return;
             // Await every receiver: the slowest receiver applies backpressure to the sender,
             // so the body is streamed through instead of being buffered as a whole.
-            var Tasks = PipeWriteAsync.GetInvocationList()
-                .OfType<PipeWriteAsyncEventHandler>()
-                .Select(x => x.Invoke(buffer, cancellationToken).AsTask())
-                .ToArray();
+            var Tasks = new List<Task>();
+            List<Exception>? errors = null;
+            foreach (var handler in handlers.GetInvocationList().OfType<PipeWriteAsyncEventHandler>())
+            {
+                try
+                {
+                    Tasks.Add(handler.Invoke(buffer, cancellationToken).AsTask());
+                }
+                catch (Exception e)
+                {
+                    // Keep invoking/awaiting the rest: returning early would
+                    // let the caller reuse the buffer while a started write
+                    // is still reading it.
+                    (errors ??= new List<Exception>()).Add(e);
+                }
+            }
             await Task.WhenAll(Tasks);
+            if (errors is not null)
+                throw new AggregateException(errors);
         }
         public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => await WriteAsync(buffer.AsMemory().Slice(offset, count), cancellationToken);
         public override void WriteByte(byte value) => PipeWriteByte?.Invoke(value);

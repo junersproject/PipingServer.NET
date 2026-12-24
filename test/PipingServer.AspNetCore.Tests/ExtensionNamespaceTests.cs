@@ -1,7 +1,6 @@
 ﻿using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 // Deliberately outside the PipingServer.* namespace tree and without
 // `using PipingServer.AspNetCore;`: this file stands in for a consumer
@@ -11,10 +10,9 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 // touched through type inference in the configure lambda.
 namespace ConsumerNamespaceTests
 {
-    [TestClass]
     public class ExtensionNamespaceTests
     {
-        [TestMethod]
+        [Test]
         public async Task ExtensionsAreReachableWithoutLibraryUsingAsync()
         {
             var builder = WebApplication.CreateBuilder();
@@ -23,15 +21,13 @@ namespace ConsumerNamespaceTests
             app.MapPipingServer();
         }
 
-        [TestMethod]
-        public void ExtensionClassesLiveInConventionalNamespaces()
+        [Test]
+        public async Task ExtensionClassesLiveInConventionalNamespaces()
         {
-            Assert.AreEqual(
-                "Microsoft.Extensions.DependencyInjection",
-                typeof(PipingServerServiceCollectionExtensions).Namespace);
-            Assert.AreEqual(
-                "Microsoft.AspNetCore.Builder",
-                typeof(PipingServerEndpointRouteBuilderExtensions).Namespace);
+            await Assert.That(typeof(PipingServerServiceCollectionExtensions).Namespace)
+                .IsEqualTo("Microsoft.Extensions.DependencyInjection");
+            await Assert.That(typeof(PipingServerEndpointRouteBuilderExtensions).Namespace)
+                .IsEqualTo("Microsoft.AspNetCore.Builder");
         }
     }
 }

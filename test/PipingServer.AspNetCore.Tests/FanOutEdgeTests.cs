@@ -3,12 +3,10 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipingServer.AspNetCore.Internal;
 
 namespace PipingServer.AspNetCore.Tests
 {
-    [TestClass]
     public class FanOutEdgeTests
     {
         sealed class StubPipeWriter : PipeWriter
@@ -49,8 +47,8 @@ namespace PipingServer.AspNetCore.Tests
         static FanOutReceiver Receiver(PipeWriter writer, CancellationToken token = default)
             => new(writer, token);
 
-        [TestMethod]
-        public void TryCancelDisposedSource()
+        [Test]
+        public async Task TryCancelDisposedSource()
         {
             PipeFanOut.TryCancel(null);
             var source = new CancellationTokenSource();
@@ -58,10 +56,10 @@ namespace PipingServer.AspNetCore.Tests
             PipeFanOut.TryCancel(source);
             using var live = new CancellationTokenSource();
             PipeFanOut.TryCancel(live);
-            Assert.IsTrue(live.IsCancellationRequested);
+            await Assert.That(live.IsCancellationRequested).IsTrue();
         }
 
-        [TestMethod]
+        [Test]
         public async Task AllReceiversAbortedBeforeStartAsync()
         {
             using var abort = new CancellationTokenSource();
@@ -72,11 +70,11 @@ namespace PipingServer.AspNetCore.Tests
                 new[] { Receiver(new StubPipeWriter(), abort.Token) },
                 CancellationToken.None,
                 _ => { notified++; return Task.CompletedTask; });
-            Assert.AreEqual(FanOutOutcome.AllReceiversAborted, outcome);
-            Assert.AreEqual(1, notified);
+            await Assert.That(outcome).IsEqualTo(FanOutOutcome.AllReceiversAborted);
+            await Assert.That(notified).IsEqualTo(1);
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverAbortingDuringNotificationCancelsReadAsync()
         {
             // First receiver is already aborted; notifying about it aborts
@@ -100,11 +98,11 @@ namespace PipingServer.AspNetCore.Tests
                     abort2.Cancel();
                     return Task.CompletedTask;
                 }).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.AreEqual(FanOutOutcome.AllReceiversAborted, outcome);
-            Assert.AreEqual(2, notified);
+            await Assert.That(outcome).IsEqualTo(FanOutOutcome.AllReceiversAborted);
+            await Assert.That(notified).IsEqualTo(2);
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverAbortsWhileSenderStalledAsync()
         {
             var senderPipe = new Pipe();
@@ -124,15 +122,15 @@ namespace PipingServer.AspNetCore.Tests
             abort.Cancel();
             await senderPipe.Writer.WriteAsync(new byte[] { 1, 2, 3 });
             await senderPipe.Writer.CompleteAsync();
-            Assert.AreEqual(FanOutOutcome.Completed,
-                await fanOut.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.AreEqual(1, notified);
+            await Assert.That(await fanOut.WaitAsync(TimeSpan.FromSeconds(10)))
+                .IsEqualTo(FanOutOutcome.Completed);
+            await Assert.That(notified).IsEqualTo(1);
             var read = await goodPipe.Reader.ReadAsync();
-            Assert.AreEqual(3, read.Buffer.Length);
+            await Assert.That(read.Buffer.Length).IsEqualTo(3);
             goodPipe.Reader.AdvanceTo(read.Buffer.End);
         }
 
-        [TestMethod]
+        [Test]
         public async Task CancelPendingReadResumesAsync()
         {
             var senderPipe = new Pipe();
@@ -146,14 +144,14 @@ namespace PipingServer.AspNetCore.Tests
             senderPipe.Reader.CancelPendingRead();
             await senderPipe.Writer.WriteAsync(new byte[] { 9 });
             await senderPipe.Writer.CompleteAsync();
-            Assert.AreEqual(FanOutOutcome.Completed,
-                await fanOut.WaitAsync(TimeSpan.FromSeconds(10)));
+            await Assert.That(await fanOut.WaitAsync(TimeSpan.FromSeconds(10)))
+                .IsEqualTo(FanOutOutcome.Completed);
             var read = await goodPipe.Reader.ReadAsync();
-            Assert.AreEqual(1, read.Buffer.Length);
+            await Assert.That(read.Buffer.Length).IsEqualTo(1);
             goodPipe.Reader.AdvanceTo(read.Buffer.End);
         }
 
-        [TestMethod]
+        [Test]
         public async Task WriterFailuresDropReceiverAsync()
         {
             foreach (var writer in new[]
@@ -181,14 +179,14 @@ namespace PipingServer.AspNetCore.Tests
                     CancellationToken.None,
                     _ => { notified++; return Task.CompletedTask; });
                 await senderPipe.Writer.WriteAsync(new byte[] { 1 });
-                Assert.AreEqual(FanOutOutcome.AllReceiversAborted,
-                    await fanOut.WaitAsync(TimeSpan.FromSeconds(10)));
-                Assert.AreEqual(1, notified);
+                await Assert.That(await fanOut.WaitAsync(TimeSpan.FromSeconds(10)))
+                    .IsEqualTo(FanOutOutcome.AllReceiversAborted);
+                await Assert.That(notified).IsEqualTo(1);
                 await senderPipe.Writer.CompleteAsync();
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task SenderAbortDuringFlushThrowsAsync()
         {
             using var senderAbort = new CancellationTokenSource();
@@ -207,24 +205,24 @@ namespace PipingServer.AspNetCore.Tests
                 senderAbort.Token,
                 _ => Task.CompletedTask);
             await senderPipe.Writer.WriteAsync(new byte[] { 1 });
-            await Assert.ThrowsExactlyAsync<OperationCanceledException>(
-                async () => await fanOut.WaitAsync(TimeSpan.FromSeconds(10)));
+            await Assert.That(async () => await fanOut.WaitAsync(TimeSpan.FromSeconds(10)))
+                .ThrowsExactly<OperationCanceledException>();
             await senderPipe.Writer.CompleteAsync();
         }
 
-        [TestMethod]
+        [Test]
         public async Task CanceledReadWithSenderAbortedThrowsAsync()
         {
             using var senderAbort = new CancellationTokenSource();
             senderAbort.Cancel();
             var reader = new StubPipeReader(
                 () => new ReadResult(ReadOnlySequence<byte>.Empty, isCanceled: true, isCompleted: false));
-            await Assert.ThrowsExactlyAsync<OperationCanceledException>(async () =>
+            await Assert.That(async () =>
                 await PipeFanOut.RunAsync(
                     reader,
                     new[] { Receiver(new StubPipeWriter()) },
                     senderAbort.Token,
-                    _ => Task.CompletedTask));
+                    _ => Task.CompletedTask)).ThrowsExactly<OperationCanceledException>();
         }
     }
 }

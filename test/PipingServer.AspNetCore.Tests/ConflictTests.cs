@@ -4,14 +4,12 @@ using System.Net.Http;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace PipingServer.AspNetCore.Tests
 {
-    [TestClass]
     public class ConflictTests
     {
-        [TestMethod]
+        [Test]
         public async Task AnotherSenderAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -37,15 +35,15 @@ namespace PipingServer.AspNetCore.Tests
             {
                 request.Content = new StringContent("other");
                 using var response = await app.Client.SendAsync(request, source.Token);
-                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
-                Assert.AreEqual("[ERROR] Another sender has been connected on '/conflict'.\n",
-                    await TestUtil.ReadStringAsync(response, source.Token));
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(await TestUtil.ReadStringAsync(response, source.Token))
+                    .IsEqualTo("[ERROR] Another sender has been connected on '/conflict'.\n");
             }
             senderSource.Cancel();
             await sender;
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverLimitAndMismatchAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -67,29 +65,29 @@ namespace PipingServer.AspNetCore.Tests
             await Task.Delay(300, source.Token);
             using (var response = await app.Client.GetAsync("/limit?n=1", source.Token))
             {
-                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
-                Assert.AreEqual("[ERROR] The number of receivers has reached limits.\n",
-                    await TestUtil.ReadStringAsync(response, source.Token));
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(await TestUtil.ReadStringAsync(response, source.Token))
+                    .IsEqualTo("[ERROR] The number of receivers has reached limits.\n");
             }
             using (var response = await app.Client.GetAsync("/limit?n=2", source.Token))
             {
-                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
-                Assert.AreEqual("[ERROR] The number of receivers should be 1 but 2.\n",
-                    await TestUtil.ReadStringAsync(response, source.Token));
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(await TestUtil.ReadStringAsync(response, source.Token))
+                    .IsEqualTo("[ERROR] The number of receivers should be 1 but 2.\n");
             }
             using (var request = new HttpRequestMessage(HttpMethod.Put, "/limit?n=2"))
             {
                 request.Content = new StringContent("hello");
                 using var response = await app.Client.SendAsync(request, source.Token);
-                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
-                Assert.AreEqual("[ERROR] The number of receivers should be 1 but 2.\n",
-                    await TestUtil.ReadStringAsync(response, source.Token));
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(await TestUtil.ReadStringAsync(response, source.Token))
+                    .IsEqualTo("[ERROR] The number of receivers should be 1 but 2.\n");
             }
             receiverSource.Cancel();
             await receiver;
         }
 
-        [TestMethod]
+        [Test]
         public async Task EstablishedAlreadyAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
@@ -107,29 +105,27 @@ namespace PipingServer.AspNetCore.Tests
             {
                 using var response = await app.Client.GetAsync(
                     "/established", HttpCompletionOption.ResponseHeadersRead, source.Token);
-                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
                 return await TestUtil.ReadStringAsync(response, source.Token);
             }, source.Token);
             await Task.Delay(500, source.Token);
             using (var response = await app.Client.GetAsync("/established", source.Token))
             {
-                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
-                Assert.AreEqual(
-                    "[ERROR] Connection on '/established' has been established already.\n",
-                    await TestUtil.ReadStringAsync(response, source.Token));
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(await TestUtil.ReadStringAsync(response, source.Token))
+                    .IsEqualTo("[ERROR] Connection on '/established' has been established already.\n");
             }
             using (var request = new HttpRequestMessage(HttpMethod.Put, "/established"))
             {
                 request.Content = new StringContent("other");
                 using var response = await app.Client.SendAsync(request, source.Token);
-                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
-                Assert.AreEqual(
-                    "[ERROR] Connection on '/established' has been established already.\n",
-                    await TestUtil.ReadStringAsync(response, source.Token));
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(await TestUtil.ReadStringAsync(response, source.Token))
+                    .IsEqualTo("[ERROR] Connection on '/established' has been established already.\n");
             }
             gate.SetResult();
-            Assert.AreEqual("hello world", await receiver);
-            StringAssert.Contains(await sender, "[INFO] Sent successfully!\n");
+            await Assert.That(await receiver).IsEqualTo("hello world");
+            await Assert.That(await sender).Contains("[INFO] Sent successfully!\n");
         }
     }
 }

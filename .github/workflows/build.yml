@@ -40,14 +40,15 @@ jobs:
         run: dotnet build -c Release --no-restore
       - name: Test
         run: dotnet test -c Release --no-build
-      # Coverage gate (ubuntu leg only): measured in Debug (implicit
-      # configuration) because PathMap rewrites PDB source paths in
+      # Coverage gate (ubuntu leg only): measured in Debug because
+      # PathMap rewrites PDB source paths in
       # non-Debug builds and silently breaks coverage collection.
       # The other legs run the same tests in Release above; the
       # coverage numbers do not depend on the OS. Local equivalent:
       #   rm -rf TestResults
-      #   dotnet test -- --results-directory "$PWD/TestResults" \
-      #     --coverage --coverage-output-format cobertura
+      #   dotnet test -c Debug -- --results-directory "$PWD/TestResults" \
+      #     --coverage --coverage-output-format cobertura \
+      #     --coverage-settings "$PWD/coverage.config"
       #   python3 .github/scripts/check_coverage.py --min-line 100 \
       #     --require-assembly PipingServer.AspNetCore \
       #     --require-assembly dotnet-piping-server \
@@ -58,10 +59,11 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf TestResults
-          dotnet test -- \
+          dotnet test -c Debug -- \
             --results-directory "$PWD/TestResults" \
             --coverage \
-            --coverage-output-format cobertura
+            --coverage-output-format cobertura \
+            --coverage-settings "$PWD/coverage.config"
           shopt -s nullglob
           reports=(TestResults/*.cobertura.xml)
           echo "coverage reports: ${reports[*]-}"

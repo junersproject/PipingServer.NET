@@ -6,12 +6,10 @@ using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace PipingServer.AspNetCore.Tests
 {
     /// <summary>Streaming behavior against real Kestrel (TestServer buffers differently).</summary>
-    [TestClass]
     public class StreamingTests
     {
         static async Task<string> ReadExactlyStringAsync(Stream stream, int count, CancellationToken token)
@@ -38,14 +36,14 @@ namespace PipingServer.AspNetCore.Tests
             while (!received.ToString().Contains("first-", StringComparison.Ordinal))
             {
                 var read = await stream.ReadAsync(buffer, token);
-                Assert.IsTrue(read > 0, "connection closed before first chunk");
+                await Assert.That(read > 0).IsTrue().Because("connection closed before first chunk");
                 received.Append(Encoding.ASCII.GetString(buffer, 0, read));
             }
             tcp.Client.LingerState = new LingerOption(true, 0);
             tcp.Close();
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverGetsFirstChunkBeforeSenderCompletesAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
@@ -61,17 +59,17 @@ namespace PipingServer.AspNetCore.Tests
             }, source.Token);
             using var receiverResponse = await app.Client.GetAsync(
                 "/stream", HttpCompletionOption.ResponseHeadersRead, source.Token);
-            Assert.AreEqual(HttpStatusCode.OK, receiverResponse.StatusCode);
+            await Assert.That(receiverResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
             await using var stream = await receiverResponse.Content.ReadAsStreamAsync(source.Token);
             // The first chunk must arrive while the sender is still gated:
             // nothing is stored or buffered as a whole.
-            Assert.AreEqual("first-", await ReadExactlyStringAsync(stream, 6, source.Token));
+            await Assert.That(await ReadExactlyStringAsync(stream, 6, source.Token)).IsEqualTo("first-");
             gate.SetResult();
-            Assert.AreEqual("second", await ReadExactlyStringAsync(stream, 6, source.Token));
-            StringAssert.Contains(await sender, "[INFO] Sent successfully!\n");
+            await Assert.That(await ReadExactlyStringAsync(stream, 6, source.Token)).IsEqualTo("second");
+            await Assert.That(await sender).Contains("[INFO] Sent successfully!\n");
         }
 
-        [TestMethod]
+        [Test]
         public async Task OneReceiverAbortsOthersContinueAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
@@ -91,18 +89,21 @@ namespace PipingServer.AspNetCore.Tests
                 "/abort-one?n=2", HttpCompletionOption.ResponseHeadersRead, source.Token);
             await using var survivorStream =
                 await survivorResponse.Content.ReadAsStreamAsync(source.Token);
-            Assert.AreEqual("first-", await ReadExactlyStringAsync(survivorStream, 6, source.Token));
+            await Assert.That(await ReadExactlyStringAsync(survivorStream, 6, source.Token))
+                .IsEqualTo("first-");
             await aborting;
             await Task.Delay(500, source.Token);
             gate.SetResult();
-            Assert.AreEqual("second", await ReadExactlyStringAsync(survivorStream, 6, source.Token));
+            await Assert.That(await ReadExactlyStringAsync(survivorStream, 6, source.Token))
+                .IsEqualTo("second");
             var senderBody = await sender;
-            StringAssert.Contains(senderBody, "[INFO] A receiver aborted.\n");
-            StringAssert.Contains(senderBody, "[INFO] Sent successfully!\n");
-            Assert.IsFalse(senderBody.Contains("All receiver(s) was/were received successfully."));
+            await Assert.That(senderBody).Contains("[INFO] A receiver aborted.\n");
+            await Assert.That(senderBody).Contains("[INFO] Sent successfully!\n");
+            await Assert.That(senderBody.Contains("All receiver(s) was/were received successfully."))
+                .IsFalse();
         }
 
-        [TestMethod]
+        [Test]
         public async Task AllReceiversAbortEndsSenderAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
@@ -136,11 +137,11 @@ namespace PipingServer.AspNetCore.Tests
             }, source.Token);
             await RawReceiverAbortAfterFirstChunkAsync(app.BaseAddress!, "/abort-all", source.Token);
             var senderBody = await senderReader;
-            StringAssert.Contains(senderBody, "[INFO] A receiver aborted.\n");
-            StringAssert.Contains(senderBody, "[INFO] All receiver(s) was/were aborted halfway.\n");
+            await Assert.That(senderBody).Contains("[INFO] A receiver aborted.\n");
+            await Assert.That(senderBody).Contains("[INFO] All receiver(s) was/were aborted halfway.\n");
         }
 
-        [TestMethod]
+        [Test]
         public async Task SlowReceiverBackpressuresSenderOverHttpAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
@@ -173,13 +174,14 @@ namespace PipingServer.AspNetCore.Tests
             // Slow receiver takes the headers and then does not read.
             using var slowResponse = await app.Client.GetAsync(
                 "/backpressure?n=2", HttpCompletionOption.ResponseHeadersRead, source.Token);
-            Assert.AreEqual(HttpStatusCode.OK, slowResponse.StatusCode);
+            await Assert.That(slowResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
             // The sender upload must stall: the server may not advance past
             // what the slow receiver has accepted.
             var firstWrite = await Task.WhenAny(
                 content.FirstWriteCompleted, Task.Delay(TimeSpan.FromSeconds(2), source.Token));
-            Assert.AreNotSame(content.FirstWriteCompleted, firstWrite,
-                "Sender upload completed despite the slow receiver not reading.");
+            await Assert.That(firstWrite)
+                .IsNotSameReferenceAs(content.FirstWriteCompleted)
+                .Because("Sender upload completed despite the slow receiver not reading.");
             // Let the slow receiver drain; the upload then proceeds.
             var slow = Task.Run(async () =>
             {
@@ -193,9 +195,9 @@ namespace PipingServer.AspNetCore.Tests
             }, source.Token);
             await content.FirstWriteCompleted.WaitAsync(source.Token);
             gate.SetResult();
-            Assert.AreEqual((long)firstChunk.Length + 4, await fast);
-            Assert.AreEqual((long)firstChunk.Length + 4, await slow);
-            StringAssert.Contains(await sender, "[INFO] Sent successfully!\n");
+            await Assert.That(await fast).IsEqualTo((long)firstChunk.Length + 4);
+            await Assert.That(await slow).IsEqualTo((long)firstChunk.Length + 4);
+            await Assert.That(await sender).Contains("[INFO] Sent successfully!\n");
         }
 
         sealed class LargeGatedContent : HttpContent
@@ -233,7 +235,7 @@ namespace PipingServer.AspNetCore.Tests
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task SenderDisconnectBeforeEstablishedFreesPathAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
@@ -261,10 +263,10 @@ namespace PipingServer.AspNetCore.Tests
                 app.Client, "/reuse",
                 new StringContent("again", Encoding.UTF8, "text/plain"), source.Token);
             using (receiverResponse)
-                Assert.AreEqual("again", receiver);
+                await Assert.That(receiver).IsEqualTo("again");
         }
 
-        [TestMethod]
+        [Test]
         public async Task SenderDisconnectMidTransferDropsReceiverAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
@@ -292,9 +294,9 @@ namespace PipingServer.AspNetCore.Tests
             }, source.Token);
             using var receiverResponse = await app.Client.GetAsync(
                 "/drop", HttpCompletionOption.ResponseHeadersRead, source.Token);
-            Assert.AreEqual(12L, receiverResponse.Content.Headers.ContentLength);
+            await Assert.That(receiverResponse.Content.Headers.ContentLength).IsEqualTo(12L);
             await using var stream = await receiverResponse.Content.ReadAsStreamAsync(source.Token);
-            Assert.AreEqual("first-", await ReadExactlyStringAsync(stream, 6, source.Token));
+            await Assert.That(await ReadExactlyStringAsync(stream, 6, source.Token)).IsEqualTo("first-");
             senderSource.Cancel();
             // Receiver must not see a clean, complete body.
             var completedCleanly = false;
@@ -306,7 +308,7 @@ namespace PipingServer.AspNetCore.Tests
             catch (Exception e) when (e is IOException or HttpRequestException or EndOfStreamException)
             {
             }
-            Assert.IsFalse(completedCleanly);
+            await Assert.That(completedCleanly).IsFalse();
             gate.TrySetResult();
             await sender;
         }

@@ -4,117 +4,113 @@ using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipingServer.AspNetCore.Internal;
 using PipingServer.Tool;
 
 namespace PipingServer.AspNetCore.Tests
 {
-    [TestClass]
     public class RendezvousStoreTests
     {
         static DefaultHttpContext Context() => new();
 
-        [TestMethod]
-        public void SenderThenReceiversEstablishes()
+        [Test]
+        public async Task SenderThenReceiversEstablishes()
         {
             var store = new RendezvousStore();
             var sender = store.RegisterSender("/path", "/path", 2, Context());
-            Assert.IsNull(sender.Error);
-            Assert.IsNull(sender.Established);
+            await Assert.That(sender.Error).IsNull();
+            await Assert.That(sender.Established).IsNull();
             var first = store.RegisterReceiver("/path", "/path", 2, Context());
-            Assert.IsNull(first.Established);
-            Assert.IsNotNull(first.Sender);
+            await Assert.That(first.Established).IsNull();
+            await Assert.That(first.Sender).IsNotNull();
             var second = store.RegisterReceiver("/path", "/path", 2, Context());
-            Assert.IsNotNull(second.Established);
-            Assert.AreEqual(2, second.Established!.Receivers.Length);
+            await Assert.That(second.Established).IsNotNull();
+            await Assert.That(second.Established!.Receivers.Length).IsEqualTo(2);
             // Established path rejects newcomers until removed.
-            Assert.IsNotNull(store.RegisterReceiver("/path", "/path", 2, Context()).Error);
-            Assert.IsNotNull(store.RegisterSender("/path", "/path", 2, Context()).Error);
+            await Assert.That(store.RegisterReceiver("/path", "/path", 2, Context()).Error).IsNotNull();
+            await Assert.That(store.RegisterSender("/path", "/path", 2, Context()).Error).IsNotNull();
             store.RemoveEstablished("/path");
-            Assert.IsNull(store.RegisterSender("/path", "/path", 1, Context()).Error);
+            await Assert.That(store.RegisterSender("/path", "/path", 1, Context()).Error).IsNull();
         }
 
-        [TestMethod]
-        public void ReceiversThenSenderEstablishes()
+        [Test]
+        public async Task ReceiversThenSenderEstablishes()
         {
             var store = new RendezvousStore();
             var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
-            Assert.IsNull(receiver.Sender);
+            await Assert.That(receiver.Sender).IsNull();
             var sender = store.RegisterSender("/path", "/path", 1, Context());
-            Assert.IsNotNull(sender.Established);
-            Assert.AreEqual(1, sender.Slot!.ReceiversAtRegistration);
+            await Assert.That(sender.Established).IsNotNull();
+            await Assert.That(sender.Slot!.ReceiversAtRegistration).IsEqualTo(1);
         }
 
-        [TestMethod]
-        public void ConflictsAreRejected()
+        [Test]
+        public async Task ConflictsAreRejected()
         {
             var store = new RendezvousStore();
-            Assert.IsNull(store.RegisterSender("/path", "/path", 2, Context()).Error);
-            StringAssert.Contains(
-                store.RegisterSender("/path", "/path", 2, Context()).Error ?? string.Empty, "Another sender");
-            StringAssert.Contains(
-                store.RegisterReceiver("/path", "/path", 3, Context()).Error ?? string.Empty,
-                "should be 2 but 3");
-            Assert.IsNull(store.RegisterReceiver("/path", "/path", 2, Context()).Error);
-            Assert.IsNull(store.RegisterReceiver("/path", "/path", 2, Context()).Error);
+            await Assert.That(store.RegisterSender("/path", "/path", 2, Context()).Error).IsNull();
+            await Assert.That(store.RegisterSender("/path", "/path", 2, Context()).Error ?? string.Empty)
+                .Contains("Another sender");
+            await Assert.That(store.RegisterReceiver("/path", "/path", 3, Context()).Error ?? string.Empty)
+                .Contains("should be 2 but 3");
+            await Assert.That(store.RegisterReceiver("/path", "/path", 2, Context()).Error).IsNull();
+            await Assert.That(store.RegisterReceiver("/path", "/path", 2, Context()).Error).IsNull();
         }
 
-        [TestMethod]
-        public void ReceiverLimitIsRejected()
+        [Test]
+        public async Task ReceiverLimitIsRejected()
         {
             var store = new RendezvousStore();
-            Assert.IsNull(store.RegisterReceiver("/path", "/path", 1, Context()).Error);
-            StringAssert.Contains(
-                store.RegisterReceiver("/path", "/path", 1, Context()).Error ?? string.Empty,
-                "reached limits");
-            StringAssert.Contains(
-                store.RegisterSender("/path", "/path", 2, Context()).Error ?? string.Empty,
-                "should be 1 but 2");
+            await Assert.That(store.RegisterReceiver("/path", "/path", 1, Context()).Error).IsNull();
+            await Assert.That(store.RegisterReceiver("/path", "/path", 1, Context()).Error ?? string.Empty)
+                .Contains("reached limits");
+            await Assert.That(store.RegisterSender("/path", "/path", 2, Context()).Error ?? string.Empty)
+                .Contains("should be 1 but 2");
         }
 
-        [TestMethod]
-        public void UnregisterFreesPath()
+        [Test]
+        public async Task UnregisterFreesPath()
         {
             var store = new RendezvousStore();
             var sender = store.RegisterSender("/path", "/path", 1, Context());
             store.UnregisterSender("/path", sender.Slot!);
             var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
-            Assert.IsNull(receiver.Error);
+            await Assert.That(receiver.Error).IsNull();
             store.UnregisterReceiver("/path", receiver.Slot!);
             // A fresh rendezvous with a different n is possible again.
-            Assert.IsNull(store.RegisterSender("/path", "/path", 3, Context()).Error);
+            await Assert.That(store.RegisterSender("/path", "/path", 3, Context()).Error).IsNull();
         }
 
-        [TestMethod]
-        public void UnregisterAfterEstablishmentReturnsPipe()
+        [Test]
+        public async Task UnregisterAfterEstablishmentReturnsPipe()
         {
             // Establishment racing a disconnect/timeout must hand the pipe
             // back so cleanup runs instead of leaking the path.
             var store = new RendezvousStore();
             var sender = store.RegisterSender("/path", "/path", 1, Context());
             var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
-            Assert.IsNotNull(receiver.Established);
-            Assert.AreSame(receiver.Established, store.UnregisterSender("/path", sender.Slot!));
-            Assert.AreSame(receiver.Established, store.UnregisterReceiver("/path", receiver.Slot!));
+            await Assert.That(receiver.Established).IsNotNull();
+            await Assert.That(store.UnregisterSender("/path", sender.Slot!))
+                .IsSameReferenceAs(receiver.Established);
+            await Assert.That(store.UnregisterReceiver("/path", receiver.Slot!))
+                .IsSameReferenceAs(receiver.Established);
             store.RemoveEstablished("/path");
-            Assert.IsNull(store.RegisterSender("/path", "/path", 1, Context()).Error);
+            await Assert.That(store.RegisterSender("/path", "/path", 1, Context()).Error).IsNull();
         }
 
-        [TestMethod]
-        public void PathsAreCaseSensitive()
+        [Test]
+        public async Task PathsAreCaseSensitive()
         {
             var store = new RendezvousStore();
-            Assert.IsNull(store.RegisterSender("/Path", "/Path", 1, Context()).Error);
+            await Assert.That(store.RegisterSender("/Path", "/Path", 1, Context()).Error).IsNull();
             var receiver = store.RegisterReceiver("/path", "/path", 1, Context());
-            Assert.IsNull(receiver.Established);
+            await Assert.That(receiver.Established).IsNull();
         }
     }
 
-    [TestClass]
     public class PipeFanOutTests
     {
-        [TestMethod]
+        [Test]
         public async Task SlowReceiverAppliesBackpressureAsync()
         {
             var senderPipe = new Pipe(new PipeOptions(
@@ -137,20 +133,20 @@ namespace PipingServer.AspNetCore.Tests
             // past this chunk, so the sender writer itself stays blocked
             // (a buffering implementation would let it complete).
             var completed = await Task.WhenAny(fanOut, Task.Delay(300));
-            Assert.AreNotSame(fanOut, completed);
-            Assert.IsFalse(senderWrite.IsCompleted);
+            await Assert.That(completed).IsNotSameReferenceAs(fanOut);
+            await Assert.That(senderWrite.IsCompleted).IsFalse();
             var slowRead = await slowPipe.Reader.ReadAsync();
-            Assert.AreEqual(64, slowRead.Buffer.Length);
+            await Assert.That(slowRead.Buffer.Length).IsEqualTo(64);
             slowPipe.Reader.AdvanceTo(slowRead.Buffer.End);
             await senderWrite;
             await senderPipe.Writer.CompleteAsync();
-            Assert.AreEqual(FanOutOutcome.Completed, await fanOut);
+            await Assert.That(await fanOut).IsEqualTo(FanOutOutcome.Completed);
             var fastRead = await fastPipe.Reader.ReadAsync();
-            Assert.AreEqual(64, fastRead.Buffer.Length);
+            await Assert.That(fastRead.Buffer.Length).IsEqualTo(64);
             fastPipe.Reader.AdvanceTo(fastRead.Buffer.End);
         }
 
-        [TestMethod]
+        [Test]
         public async Task AbortedReceiverIsDroppedAsync()
         {
             var senderPipe = new Pipe();
@@ -174,64 +170,65 @@ namespace PipingServer.AspNetCore.Tests
             abort.Cancel();
             await senderPipe.Writer.WriteAsync(new byte[] { 4, 5 });
             await senderPipe.Writer.CompleteAsync();
-            Assert.AreEqual(FanOutOutcome.Completed, await fanOut);
-            Assert.AreEqual(1, abortedCount);
+            await Assert.That(await fanOut).IsEqualTo(FanOutOutcome.Completed);
+            await Assert.That(abortedCount).IsEqualTo(1);
             var read = await goodPipe.Reader.ReadAsync();
-            Assert.AreEqual(5, read.Buffer.Length);
+            await Assert.That(read.Buffer.Length).IsEqualTo(5);
             goodPipe.Reader.AdvanceTo(read.Buffer.End);
         }
     }
 
-    [TestClass]
     public class CliParserTests
     {
-        [TestMethod]
-        public void Defaults()
+        [Test]
+        public async Task Defaults()
         {
-            Assert.IsTrue(CliParser.TryParse(Array.Empty<string>(), out var options, out var error), error);
-            Assert.AreEqual(8080, options.HttpPort);
-            Assert.IsFalse(options.EnableHttps);
-            Assert.IsNull(options.Host);
+            await Assert.That(CliParser.TryParse(Array.Empty<string>(), out var options, out var error))
+                .IsTrue().Because(error ?? string.Empty);
+            await Assert.That(options.HttpPort).IsEqualTo(8080);
+            await Assert.That(options.EnableHttps).IsFalse();
+            await Assert.That(options.Host).IsNull();
         }
 
-        [TestMethod]
-        public void ParsesUpstreamOptions()
+        [Test]
+        public async Task ParsesUpstreamOptions()
         {
-            Assert.IsTrue(CliParser.TryParse(
+            await Assert.That(CliParser.TryParse(
                 new[]
                 {
                     "--host", "127.0.0.1", "--http-port=18080", "--enable-https",
                     "--https-port", "18443", "--key-path", "key.pem", "--crt-path=crt.pem",
                 },
-                out var options, out var error), error);
-            Assert.AreEqual(IPAddress.Loopback, options.Host);
-            Assert.AreEqual(18080, options.HttpPort);
-            Assert.IsTrue(options.EnableHttps);
-            Assert.AreEqual(18443, options.HttpsPort);
-            Assert.AreEqual("key.pem", options.KeyPath);
-            Assert.AreEqual("crt.pem", options.CrtPath);
+                out var options, out var error)).IsTrue().Because(error ?? string.Empty);
+            await Assert.That(options.Host).IsEqualTo(IPAddress.Loopback);
+            await Assert.That(options.HttpPort).IsEqualTo(18080);
+            await Assert.That(options.EnableHttps).IsTrue();
+            await Assert.That(options.HttpsPort).IsEqualTo(18443);
+            await Assert.That(options.KeyPath).IsEqualTo("key.pem");
+            await Assert.That(options.CrtPath).IsEqualTo("crt.pem");
         }
 
-        [TestMethod]
-        public void ParsesSpaceSeparatedBooleanAndLocalhost()
+        [Test]
+        public async Task ParsesSpaceSeparatedBooleanAndLocalhost()
         {
-            Assert.IsTrue(CliParser.TryParse(
+            await Assert.That(CliParser.TryParse(
                 new[]
                 {
                     "--host", "localhost", "--enable-https", "true",
                     "--https-port", "18443", "--key-path", "key.pem", "--crt-path", "crt.pem",
                 },
-                out var options, out var error), error);
-            Assert.IsTrue(options.HostIsLocalhost);
-            Assert.IsNull(options.Host);
-            Assert.IsTrue(options.EnableHttps);
-            Assert.IsTrue(CliParser.TryParse(
-                new[] { "--enable-https", "false" }, out var disabled, out error), error);
-            Assert.IsFalse(disabled.EnableHttps);
+                out var options, out var error)).IsTrue().Because(error ?? string.Empty);
+            await Assert.That(options.HostIsLocalhost).IsTrue();
+            await Assert.That(options.Host).IsNull();
+            await Assert.That(options.EnableHttps).IsTrue();
+            await Assert.That(CliParser.TryParse(
+                new[] { "--enable-https", "false" }, out var disabled, out error)).IsTrue()
+                .Because(error ?? string.Empty);
+            await Assert.That(disabled.EnableHttps).IsFalse();
         }
 
-        [TestMethod]
-        public void RejectsInvalidOptions()
+        [Test]
+        public async Task RejectsInvalidOptions()
         {
             foreach (var (args, expected) in new[]
             {
@@ -243,8 +240,9 @@ namespace PipingServer.AspNetCore.Tests
                 (new[] { "--enable-https", "--https-port", "8443" }, "--key-path is required"),
             })
             {
-                Assert.IsFalse(CliParser.TryParse(args, out _, out var error), string.Join(' ', args));
-                StringAssert.Contains(error ?? string.Empty, expected, string.Join(' ', args));
+                await Assert.That(CliParser.TryParse(args, out _, out var error))
+                    .IsFalse().Because(string.Join(' ', args));
+                await Assert.That(error ?? string.Empty).Contains(expected).Because(string.Join(' ', args));
             }
         }
     }

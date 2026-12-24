@@ -12,12 +12,10 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipingServer.AspNetCore.Internal;
 
 namespace PipingServer.AspNetCore.Tests
 {
-    [TestClass]
     public class HandlerEdgeTests
     {
         sealed class StubWriter : PipeWriter
@@ -136,7 +134,7 @@ namespace PipingServer.AspNetCore.Tests
             return new StreamReader(context.Response.Body).ReadToEnd();
         }
 
-        [TestMethod]
+        [Test]
         public async Task ErrorAfterResponseStartedIsSuppressedAsync()
         {
             var handler = Handler(new RendezvousStore());
@@ -145,31 +143,31 @@ namespace PipingServer.AspNetCore.Tests
             await handler.HandleAsync(context, string.Empty);
             // Allow header is set before the error write, but the started
             // response status/body must not be rewritten.
-            Assert.AreEqual(200, context.Response.StatusCode);
-            Assert.AreEqual(string.Empty, Body(context));
+            await Assert.That(context.Response.StatusCode).IsEqualTo(200);
+            await Assert.That(Body(context)).IsEqualTo(string.Empty);
         }
 
-        [TestMethod]
+        [Test]
         public async Task AnnounceTimeoutRejectsReceiverAsync()
         {
             var store = new RendezvousStore();
             var senderContext = Context("PUT", "/x");
             var sender = store.RegisterSender("\n/x", "/x", 2, senderContext);
-            Assert.IsNull(sender.Error);
+            await Assert.That(sender.Error).IsNull();
             var handler = Handler(store,
                 new PipingServerOptions { WaitingTimeout = TimeSpan.FromMilliseconds(200) });
             var receiverContext = Context("GET", "/x");
             receiverContext.Request.QueryString = new QueryString("?n=2");
             await handler.HandleAsync(receiverContext, string.Empty)
                 .WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.AreEqual(400, receiverContext.Response.StatusCode);
-            Assert.AreEqual("[ERROR] Waiting for a sender timed out.\n", Body(receiverContext));
+            await Assert.That(receiverContext.Response.StatusCode).IsEqualTo(400);
+            await Assert.That(Body(receiverContext)).IsEqualTo("[ERROR] Waiting for a sender timed out.\n");
             // The receiver slot was freed: another receiver may wait.
             var again = store.RegisterReceiver("\n/x", "/x", 2, Context("GET", "/x"));
-            Assert.IsNull(again.Error);
+            await Assert.That(again.Error).IsNull();
         }
 
-        [TestMethod]
+        [Test]
         public async Task AnnounceAbortFreesReceiverAsync()
         {
             var store = new RendezvousStore();
@@ -183,10 +181,10 @@ namespace PipingServer.AspNetCore.Tests
             abort.Cancel();
             await handling.WaitAsync(TimeSpan.FromSeconds(10));
             var again = store.RegisterReceiver("\n/x", "/x", 2, Context("GET", "/x"));
-            Assert.IsNull(again.Error);
+            await Assert.That(again.Error).IsNull();
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverHeadersErrorAndAbortAsync()
         {
             foreach (var outcome in new[]
@@ -214,17 +212,17 @@ namespace PipingServer.AspNetCore.Tests
                 await handling.WaitAsync(TimeSpan.FromSeconds(10));
                 if (outcome.ErrorMessage is not null)
                 {
-                    Assert.AreEqual(400, receiverContext.Response.StatusCode);
-                    Assert.AreEqual(outcome.ErrorMessage, Body(receiverContext));
+                    await Assert.That(receiverContext.Response.StatusCode).IsEqualTo(400);
+                    await Assert.That(Body(receiverContext)).IsEqualTo(outcome.ErrorMessage);
                 }
                 else
                 {
-                    Assert.IsTrue(lifetime.Aborted);
+                    await Assert.That(lifetime.Aborted).IsTrue();
                 }
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverAbortsWhileWaitingForHeadersAsync()
         {
             var store = new RendezvousStore();
@@ -243,10 +241,10 @@ namespace PipingServer.AspNetCore.Tests
                 pipe.Receivers[0].Completion.TrySetResult();
             });
             await handling.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.IsFalse(await pipe.Receivers[0].Ready.Task);
+            await Assert.That(await pipe.Receivers[0].Ready.Task).IsFalse();
         }
 
-        [TestMethod]
+        [Test]
         public async Task WriteReceiverHeadersFlushThrowsAsync()
         {
             var store = new RendezvousStore();
@@ -266,12 +264,12 @@ namespace PipingServer.AspNetCore.Tests
             receiverContext.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
             var receiverTask = handler.HandleAsync(receiverContext, string.Empty);
             await Task.WhenAll(senderTask, receiverTask).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.IsTrue(lifetime.Aborted);
-            StringAssert.Contains(Body(senderContext), "[INFO] A receiver aborted.\n");
-            StringAssert.Contains(Body(senderContext), "All receiver(s) was/were aborted halfway.");
+            await Assert.That(lifetime.Aborted).IsTrue();
+            await Assert.That(Body(senderContext)).Contains("[INFO] A receiver aborted.\n");
+            await Assert.That(Body(senderContext)).Contains("All receiver(s) was/were aborted halfway.");
         }
 
-        [TestMethod]
+        [Test]
         public async Task MultipartNoSectionIsErrorAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -286,13 +284,13 @@ namespace PipingServer.AspNetCore.Tests
                     : t.Result, source.Token);
             using (receiverResponse)
             {
-                Assert.AreEqual(HttpStatusCode.BadRequest, receiverResponse.StatusCode);
-                Assert.AreEqual("[ERROR] Failed to parse multipart/form-data.\n", receiver);
-                StringAssert.Contains(sender, "[ERROR] Failed to send.\n");
+                await Assert.That(receiverResponse.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+                await Assert.That(receiver).IsEqualTo("[ERROR] Failed to parse multipart/form-data.\n");
+                await Assert.That(sender).Contains("[ERROR] Failed to send.\n");
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task MultipartPartContentLengthForwardedAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -309,12 +307,12 @@ namespace PipingServer.AspNetCore.Tests
                 app.Client, "/multipart-length", content, source.Token);
             using (receiverResponse)
             {
-                Assert.AreEqual("hello", receiver);
-                Assert.AreEqual(5L, receiverResponse.Content.Headers.ContentLength);
+                await Assert.That(receiver).IsEqualTo("hello");
+                await Assert.That(receiverResponse.Content.Headers.ContentLength).IsEqualTo(5L);
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task MultipartMalformedSectionIsErrorAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -336,19 +334,19 @@ namespace PipingServer.AspNetCore.Tests
             var receiver = await TestUtil.ReadStringAsync(receiverResponse, source.Token);
             if (receiverResponse.StatusCode == HttpStatusCode.BadRequest)
             {
-                Assert.AreEqual("[ERROR] Failed to parse multipart/form-data.\n", receiver);
-                StringAssert.Contains(await sender, "[ERROR] Failed to send.\n");
+                await Assert.That(receiver).IsEqualTo("[ERROR] Failed to parse multipart/form-data.\n");
+                await Assert.That(await sender).Contains("[ERROR] Failed to send.\n");
             }
             else
             {
                 // MultipartReader may tolerate the malformed header line;
                 // then the part body must still arrive intact.
-                Assert.AreEqual("hello", receiver);
+                await Assert.That(receiver).IsEqualTo("hello");
                 await sender;
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task AllReceiversAbortDuringMultipartPrepareAsync()
         {
             var store = new RendezvousStore();
@@ -365,12 +363,12 @@ namespace PipingServer.AspNetCore.Tests
             await Task.Delay(300);
             abort.Cancel();
             await Task.WhenAll(senderTask, receiverTask).WaitAsync(TimeSpan.FromSeconds(10));
-            StringAssert.Contains(Body(senderContext),
-                "[INFO] All receiver(s) was/were aborted halfway.\n");
+            await Assert.That(Body(senderContext))
+                .Contains("[INFO] All receiver(s) was/were aborted halfway.\n");
             gate.TrySetResult();
         }
 
-        [TestMethod]
+        [Test]
         public async Task SenderBodyFailureDropsReceiversAsync()
         {
             var store = new RendezvousStore();
@@ -385,8 +383,8 @@ namespace PipingServer.AspNetCore.Tests
             receiverContext.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
             var receiverTask = handler.HandleAsync(receiverContext, string.Empty);
             await Task.WhenAll(senderTask, receiverTask).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.IsTrue(lifetime.Aborted);
-            StringAssert.Contains(Body(senderContext), "[ERROR] Failed to send.\n");
+            await Assert.That(lifetime.Aborted).IsTrue();
+            await Assert.That(Body(senderContext)).Contains("[ERROR] Failed to send.\n");
         }
 
         sealed class ThrowingStream : Stream
@@ -412,7 +410,7 @@ namespace PipingServer.AspNetCore.Tests
                 => throw new NotSupportedException();
         }
 
-        [TestMethod]
+        [Test]
         public async Task SenderAbortRacingEstablishmentRunsCleanupAsync()
         {
             var store = new RendezvousStore();
@@ -436,7 +434,7 @@ namespace PipingServer.AspNetCore.Tests
             // Receiver establishes while the sender is still writing its
             // waiting message; then the sender disconnects.
             var receiver = store.RegisterReceiver("\n/x", "/x", 1, Context("GET", "/x"));
-            Assert.IsNotNull(receiver.Established);
+            await Assert.That(receiver.Established).IsNotNull();
             receiver.Established!.Sender.CompletePendingReceiverInfo();
             abort.Cancel();
             flushGate.SetResult();
@@ -444,10 +442,10 @@ namespace PipingServer.AspNetCore.Tests
             // Cleanup ran: receiver completion released and path reusable.
             await (await receiver.Slot!.Established.Task).Receivers[0].Completion.Task
                 .WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.IsNull(store.RegisterSender("\n/x", "/x", 1, Context("PUT", "/x")).Error);
+            await Assert.That(store.RegisterSender("\n/x", "/x", 1, Context("PUT", "/x")).Error).IsNull();
         }
 
-        [TestMethod]
+        [Test]
         public async Task MonitorDisconnectAbortsContextAsync()
         {
             var store = new RendezvousStore();
@@ -465,10 +463,10 @@ namespace PipingServer.AspNetCore.Tests
             await Task.Delay(600);
             abort.Cancel();
             await senderTask.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.IsTrue(lifetime.Aborted);
+            await Assert.That(lifetime.Aborted).IsTrue();
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverCompleteFailureCountsAsAbortedAsync()
         {
             var store = new RendezvousStore();
@@ -483,14 +481,14 @@ namespace PipingServer.AspNetCore.Tests
             receiverContext.Features.Set<IHttpResponseBodyFeature>(new BodyFeature(writer));
             var receiverTask = handler.HandleAsync(receiverContext, string.Empty);
             await Task.WhenAll(senderTask, receiverTask).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.AreEqual("hello", Encoding.UTF8.GetString(writer.Sink.ToArray()));
-            StringAssert.Contains(Body(senderContext), "[INFO] A receiver aborted.\n");
-            StringAssert.Contains(Body(senderContext), "[INFO] Sent successfully!\n");
-            Assert.IsFalse(Body(senderContext).Contains(
-                "All receiver(s) was/were received successfully.", StringComparison.Ordinal));
+            await Assert.That(Encoding.UTF8.GetString(writer.Sink.ToArray())).IsEqualTo("hello");
+            await Assert.That(Body(senderContext)).Contains("[INFO] A receiver aborted.\n");
+            await Assert.That(Body(senderContext)).Contains("[INFO] Sent successfully!\n");
+            await Assert.That(Body(senderContext).Contains(
+                "All receiver(s) was/were received successfully.", StringComparison.Ordinal)).IsFalse();
         }
 
-        [TestMethod]
+        [Test]
         public async Task PrepareBodyInvalidBoundaryAsync()
         {
             var handler = Handler(new RendezvousStore());
@@ -498,11 +496,11 @@ namespace PipingServer.AspNetCore.Tests
             context.Request.Headers.ContentType = "multipart/form-data";
             context.Request.Body = new MemoryStream(Encoding.ASCII.GetBytes("not multipart"));
             var prepared = await handler.PrepareBodyAsync(context, CancellationToken.None);
-            Assert.AreEqual("[ERROR] Failed to parse multipart/form-data.\n", prepared.Error);
-            Assert.IsNull(prepared.Reader);
+            await Assert.That(prepared.Error).IsEqualTo("[ERROR] Failed to parse multipart/form-data.\n");
+            await Assert.That(prepared.Reader).IsNull();
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverAnnounceFaultAfterEstablishmentAsync()
         {
             // Defensive race: the announce faults with cancellation after
@@ -524,10 +522,10 @@ namespace PipingServer.AspNetCore.Tests
                 pipe.Receivers[0].Completion.TrySetResult();
             });
             await handling.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.IsFalse(await pipe.Receivers[0].Ready.Task);
+            await Assert.That(await pipe.Receivers[0].Ready.Task).IsFalse();
         }
 
-        [TestMethod]
+        [Test]
         public async Task AnnounceTimeoutAfterEstablishmentStillServesReceiverAsync()
         {
             var store = new RendezvousStore();
@@ -546,11 +544,11 @@ namespace PipingServer.AspNetCore.Tests
                 pipe.Receivers[0].Completion.TrySetResult();
             });
             await handling.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.AreEqual(200, receiverContext.Response.StatusCode);
-            Assert.IsTrue(await pipe.Receivers[0].Ready.Task);
+            await Assert.That(receiverContext.Response.StatusCode).IsEqualTo(200);
+            await Assert.That(await pipe.Receivers[0].Ready.Task).IsTrue();
         }
 
-        [TestMethod]
+        [Test]
         public async Task WaitForPipeAbortRacingEstablishmentAsync()
         {
             var store = new RendezvousStore();
@@ -561,11 +559,11 @@ namespace PipingServer.AspNetCore.Tests
             abort.Cancel();
             var context = Context("GET", "/x", abort.Token);
             var pipe = await handler.WaitForPipeAsync(context, "\n/x", receiver.Slot!);
-            Assert.AreSame(receiver.Established, pipe);
-            Assert.IsNotNull(sender.Slot);
+            await Assert.That(pipe).IsSameReferenceAs(receiver.Established);
+            await Assert.That(sender.Slot).IsNotNull();
         }
 
-        [TestMethod]
+        [Test]
         public async Task HandleReceiverCancellationRacedAsync()
         {
             var store = new RendezvousStore();
@@ -579,14 +577,14 @@ namespace PipingServer.AspNetCore.Tests
             });
             await handler.HandleReceiverCancellationAsync("\n/x", receiver.Slot!, null)
                 .WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.IsFalse(await receiver.Slot!.Ready.Task);
+            await Assert.That(await receiver.Slot!.Ready.Task).IsFalse();
             // With the pipe already known, cancellation handling is a no-op
             // (the transfer cleanup releases the receiver).
             await handler.HandleReceiverCancellationAsync(
                 "\n/x", receiver.Slot!, receiver.Established);
         }
 
-        [TestMethod]
+        [Test]
         public async Task SenderExceptionAfterEstablishmentRunsCleanupAsync()
         {
             // Fault injection: a negative WaitingTimeout makes the wait
@@ -605,12 +603,12 @@ namespace PipingServer.AspNetCore.Tests
                 .WaitAsync(TimeSpan.FromSeconds(10));
             await (await receiver.Slot!.Established.Task).Receivers[0].Completion.Task
                 .WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.AreEqual("hello", Body(receiverContext));
-            StringAssert.Contains(Body(senderContext), "[INFO] Sent successfully!\n");
-            Assert.IsNull(store.RegisterSender("\n/x", "/x", 1, Context("PUT", "/x")).Error);
+            await Assert.That(Body(receiverContext)).IsEqualTo("hello");
+            await Assert.That(Body(senderContext)).Contains("[INFO] Sent successfully!\n");
+            await Assert.That(store.RegisterSender("\n/x", "/x", 1, Context("PUT", "/x")).Error).IsNull();
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReceiverErrorWriteCanceledAsync()
         {
             var store = new RendezvousStore();
@@ -639,7 +637,7 @@ namespace PipingServer.AspNetCore.Tests
             await handling.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        [TestMethod]
+        [Test]
         public async Task MonitorCancelWhilePollingAsync()
         {
             var store = new RendezvousStore();
@@ -655,10 +653,10 @@ namespace PipingServer.AspNetCore.Tests
             var receiverContext = Context("GET", "/x");
             var receiverTask = handler.HandleAsync(receiverContext, string.Empty);
             await Task.WhenAll(senderTask, receiverTask).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.AreEqual("hello", Body(receiverContext));
+            await Assert.That(Body(receiverContext)).IsEqualTo("hello");
         }
 
-        [TestMethod]
+        [Test]
         public async Task MonitorExitsWhenRequestAbortedAsync()
         {
             var handler = Handler(new RendezvousStore());
@@ -673,7 +671,7 @@ namespace PipingServer.AspNetCore.Tests
             await monitor.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
-        [TestMethod]
+        [Test]
         public async Task AllReceiversAbortMidTransferAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -704,13 +702,13 @@ namespace PipingServer.AspNetCore.Tests
                     return null;
                 }
             }, source.Token);
-            Assert.AreEqual("first-", await receiver.WaitAsync(source.Token));
+            await Assert.That(await receiver.WaitAsync(source.Token)).IsEqualTo("first-");
             receiverAbort.Cancel();
             await Task.Delay(300, source.Token);
             gate.SetResult();
             var senderBody = await sender;
-            StringAssert.Contains(senderBody, "[INFO] A receiver aborted.\n");
-            StringAssert.Contains(senderBody, "All receiver(s) was/were aborted halfway.");
+            await Assert.That(senderBody).Contains("[INFO] A receiver aborted.\n");
+            await Assert.That(senderBody).Contains("All receiver(s) was/were aborted halfway.");
         }
     }
 }

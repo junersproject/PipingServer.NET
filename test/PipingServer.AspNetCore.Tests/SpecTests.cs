@@ -24,7 +24,7 @@ namespace PipingServer.AspNetCore.Tests
             Assert.AreEqual("*", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
             var body = await TestUtil.ReadStringAsync(response, source.Token);
             StringAssert.EndsWith(body, "\n");
-            Assert.AreEqual("1.0.0-alpha.3\n", body);
+            Assert.AreEqual("1.0.0-alpha.4\n", body);
         }
 
         [TestMethod]
@@ -37,7 +37,7 @@ namespace PipingServer.AspNetCore.Tests
             Assert.AreEqual("text/plain", response.Content.Headers.ContentType?.MediaType);
             Assert.AreEqual("*", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
             var body = await TestUtil.ReadStringAsync(response, source.Token);
-            StringAssert.StartsWith(body, "Help for Piping Server 1.0.0-alpha.3\n");
+            StringAssert.StartsWith(body, "Help for Piping Server 1.0.0-alpha.4\n");
             StringAssert.Contains(body, "curl http://localhost/mypath");
             StringAssert.Contains(body, "curl -T myfile http://localhost/mypath");
         }

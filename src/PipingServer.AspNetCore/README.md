@@ -42,6 +42,12 @@ app.MapPipingServer();          // mount at the root
 app.Run();
 ```
 
+`AddPipingServer` and `MapPipingServer` live in the conventional
+`Microsoft.Extensions.DependencyInjection` and
+`Microsoft.AspNetCore.Builder` namespaces, so no extra `using` is
+needed with the Web SDK implicit usings. Only referencing
+`PipingServerOptions` by name needs `using PipingServer.AspNetCore;`.
+
 Notes for embedding:
 
 - Bodies are streamed through `Request.BodyReader` to each receiver's

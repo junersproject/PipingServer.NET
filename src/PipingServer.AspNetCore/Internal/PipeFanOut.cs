@@ -41,6 +41,18 @@ namespace PipingServer.AspNetCore.Internal
     /// </summary>
     internal static class PipeFanOut
     {
+        internal static void TryCancel(CancellationTokenSource? source)
+        {
+            try
+            {
+                source?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Read already finished.
+            }
+        }
+
         public static async Task<FanOutOutcome> RunAsync(
             PipeReader reader,
             IReadOnlyList<FanOutReceiver> receivers,
@@ -55,14 +67,7 @@ namespace PipingServer.AspNetCore.Internal
             {
                 registrations.Add(receiver.Aborted.Register(() =>
                 {
-                    try
-                    {
-                        Volatile.Read(ref currentRead[0])?.Cancel();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        // Read already finished.
-                    }
+                    TryCancel(Volatile.Read(ref currentRead[0]));
                 }));
             }
             try

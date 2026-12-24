@@ -1,6 +1,7 @@
 ﻿using System;
 using System.IO;
 using System.Security.Cryptography.X509Certificates;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -12,22 +13,30 @@ namespace PipingServer.Tool
 {
     internal static class Program
     {
-        public static async Task<int> Main(string[] args)
+        public static Task<int> Main(string[] args)
+            => RunAsync(args, Console.Out, Console.Error);
+
+        internal static async Task<int> RunAsync(
+            string[] args,
+            TextWriter stdout,
+            TextWriter stderr,
+            CancellationToken cancellationToken = default,
+            Action<WebApplication>? onStarted = null)
         {
             if (!CliParser.TryParse(args, out var options, out var error))
             {
-                await Console.Error.WriteLineAsync(error).ConfigureAwait(false);
-                await Console.Error.WriteLineAsync(CliParser.Usage).ConfigureAwait(false);
+                await stderr.WriteLineAsync(error).ConfigureAwait(false);
+                await stderr.WriteLineAsync(CliParser.Usage).ConfigureAwait(false);
                 return 2;
             }
             if (options.Help)
             {
-                await Console.Out.WriteLineAsync(CliParser.Usage).ConfigureAwait(false);
+                await stdout.WriteLineAsync(CliParser.Usage).ConfigureAwait(false);
                 return 0;
             }
             if (options.Version)
             {
-                await Console.Out.WriteLineAsync(new PipingServerOptions().Version).ConfigureAwait(false);
+                await stdout.WriteLineAsync(new PipingServerOptions().Version).ConfigureAwait(false);
                 return 0;
             }
 
@@ -37,36 +46,12 @@ namespace PipingServer.Tool
             {
                 try
                 {
-                    certificate = X509Certificate2.CreateFromPemFile(options.CrtPath!, options.KeyPath!);
-                    // A fullchain PEM carries intermediates after the leaf;
-                    // CreateFromPemFile loads only the leaf, so pass the
-                    // rest as the chain (Node serves the whole file).
-                    var all = new X509Certificate2Collection();
-                    all.ImportFromPem(File.ReadAllText(options.CrtPath!));
-                    chain = new X509Certificate2Collection();
-                    foreach (var cert in all)
-                    {
-                        if (!string.Equals(cert.Thumbprint, certificate.Thumbprint,
-                                StringComparison.OrdinalIgnoreCase))
-                            chain.Add(cert);
-                    }
-                    if (chain.Count == 0)
-                        chain = null;
-                    if (OperatingSystem.IsWindows())
-                    {
-                        // Schannel cannot use ephemeral keys; round-trip
-                        // through PKCS#12 with persisted key storage.
-                        var pfx = certificate.Export(X509ContentType.Pfx);
-                        var reloaded = X509CertificateLoader.LoadPkcs12(pfx, null,
-                            X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.PersistKeySet);
-                        certificate.Dispose();
-                        certificate = reloaded;
-                    }
+                    (certificate, chain) = LoadCertificate(
+                        options.CrtPath!, options.KeyPath!, OperatingSystem.IsWindows());
                 }
                 catch (Exception e)
                 {
-                    certificate?.Dispose();
-                    await Console.Error.WriteLineAsync(
+                    await stderr.WriteLineAsync(
                         $"Failed to load the HTTPS certificate: {e.Message}").ConfigureAwait(false);
                     return 2;
                 }
@@ -107,17 +92,97 @@ namespace PipingServer.Tool
                 }
             });
             builder.Services.AddPipingServer();
-            var app = builder.Build();
-            app.MapPipingServer();
+            WebApplication app;
             try
             {
-                await app.RunAsync().ConfigureAwait(false);
+                app = builder.Build();
+                app.MapPipingServer();
+                await app.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                certificate?.Dispose();
+                await stderr.WriteLineAsync($"Failed to start the server: {e.Message}")
+                    .ConfigureAwait(false);
+                return 2;
+            }
+            try
+            {
+                onStarted?.Invoke(app);
+                var stopping = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                using var registration = app.Lifetime.ApplicationStopping.Register(
+                    static state => ((TaskCompletionSource)state!).TrySetResult(), stopping);
+                try
+                {
+                    await stopping.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Caller-requested shutdown (tests); stop below.
+                }
+                await StopAppAsync(app, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             }
             finally
             {
                 certificate?.Dispose();
             }
             return 0;
+        }
+
+        internal static Task StopAppAsync(WebApplication app, TimeSpan timeout)
+            => StopAsync(app.StopAsync, timeout);
+
+        internal static async Task StopAsync(
+            Func<CancellationToken, Task> stop, TimeSpan timeout)
+        {
+            using var stopTimeout = new CancellationTokenSource(timeout);
+            try
+            {
+                await stop(stopTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Shutdown timed out; the process is exiting anyway.
+            }
+        }
+
+        internal static (X509Certificate2 Certificate, X509Certificate2Collection? Chain)
+            LoadCertificate(string crtPath, string keyPath, bool isWindows)
+        {
+            X509Certificate2? certificate = null;
+            try
+            {
+                certificate = X509Certificate2.CreateFromPemFile(crtPath, keyPath);
+                // A fullchain PEM carries intermediates after the leaf;
+                // CreateFromPemFile loads only the leaf, so pass the
+                // rest as the chain (Node serves the whole file).
+                var all = new X509Certificate2Collection();
+                all.ImportFromPem(File.ReadAllText(crtPath));
+                var chain = new X509Certificate2Collection();
+                foreach (var cert in all)
+                {
+                    if (!string.Equals(cert.Thumbprint, certificate.Thumbprint,
+                            StringComparison.OrdinalIgnoreCase))
+                        chain.Add(cert);
+                }
+                if (isWindows)
+                {
+                    // Schannel cannot use ephemeral keys; round-trip
+                    // through PKCS#12 with persisted key storage.
+                    var pfx = certificate.Export(X509ContentType.Pfx);
+                    var reloaded = X509CertificateLoader.LoadPkcs12(pfx, null,
+                        X509KeyStorageFlags.MachineKeySet | X509KeyStorageFlags.PersistKeySet);
+                    certificate.Dispose();
+                    certificate = reloaded;
+                }
+                return (certificate, chain.Count == 0 ? null : chain);
+            }
+            catch
+            {
+                certificate?.Dispose();
+                throw;
+            }
         }
     }
 }

@@ -40,6 +40,54 @@ jobs:
         run: dotnet build -c Release --no-restore
       - name: Test
         run: dotnet test -c Release --no-build
+      # Coverage gate (ubuntu leg only): measured in Debug (implicit
+      # configuration) because PathMap rewrites PDB source paths in
+      # non-Debug builds and silently breaks coverage collection.
+      # The other legs run the same tests in Release above; the
+      # coverage numbers do not depend on the OS. Local equivalent:
+      #   rm -rf TestResults
+      #   dotnet test -- --results-directory "$PWD/TestResults" \
+      #     --coverage --coverage-output-format cobertura
+      #   python3 .github/scripts/check_coverage.py --min-line 100 \
+      #     --require-assembly PipingServer.AspNetCore \
+      #     --require-assembly dotnet-piping-server \
+      #     TestResults/*.cobertura.xml
+      - name: Test with coverage
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf TestResults
+          dotnet test -- \
+            --results-directory "$PWD/TestResults" \
+            --coverage \
+            --coverage-output-format cobertura
+          shopt -s nullglob
+          reports=(TestResults/*.cobertura.xml)
+          echo "coverage reports: ${reports[*]-}"
+          test "${#reports[@]}" -eq 1
+          test -s "${reports[0]}"
+      - name: Check coverage thresholds
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          python3 .github/scripts/check_coverage.py \
+            --summary-markdown TestResults/summary.md \
+            --min-line 100 \
+            --require-assembly PipingServer.AspNetCore \
+            --require-assembly dotnet-piping-server \
+            TestResults/*.cobertura.xml
+      - name: Publish coverage summary
+        if: matrix.os == 'ubuntu-latest' && !cancelled() && hashFiles('TestResults/summary.md') != ''
+        shell: bash
+        run: cat TestResults/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload coverage artifact
+        if: matrix.os == 'ubuntu-latest' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: TestResults
+          if-no-files-found: ignore
       - name: Tool smoke test
         if: matrix.os == 'ubuntu-latest'
         run: |

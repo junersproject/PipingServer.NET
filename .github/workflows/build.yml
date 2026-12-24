@@ -96,17 +96,73 @@ jobs:
         run: |
           dotnet src/dotnet-piping-server/bin/Release/net10.0/dotnet-piping-server.dll --version
           dotnet src/dotnet-piping-server/bin/Release/net10.0/dotnet-piping-server.dll --help
-      - name: Pack
-        if: matrix.os == 'ubuntu-latest'
-        # run_number (per-repository sequence), not run_id: run_id exceeds
-        # Int32.MaxValue and NuGet rejects it as a version component.
-        run: dotnet pack -c Release --no-restore -p:Version=1.0.0-alpha.${{ github.run_number }} --output artifacts/nupkg
-      - name: Tool package install smoke test
+      # Native AOT pack needs a C toolchain on Linux.
+      - name: Install AOT dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
-          dotnet tool install --tool-path artifacts/tools --add-source artifacts/nupkg dotnet-piping-server --version 1.0.0-alpha.${{ github.run_number }}
-          artifacts/tools/piping-server --version
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+      # Pack the same shape release.yml stages, minus the win/osx RID
+      # packages (packed on their own OSes there): library (+snupkg),
+      # the RID pointer package, the linux-x64 Native AOT package and
+      # the portable `any` package. A plain solution-wide `dotnet pack`
+      # no longer works for the tool: PublishAot is unconditional, so a
+      # RID-less pack tries to build the host RID. The pointer pack
+      # suppresses the inner RID builds instead (see the csproj comment).
+      - name: Pack
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        # run_number (per-repository sequence), not run_id: run_id exceeds
+        # Int32.MaxValue and NuGet rejects it as a version component.
+        env:
+          PACKAGE_VERSION: 1.0.0-alpha.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          dotnet pack src/PipingServer.AspNetCore/PipingServer.AspNetCore.csproj -c Release --no-restore -p:Version="$PACKAGE_VERSION" --output artifacts/nupkg
+          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj -c Release --no-build -p:Version="$PACKAGE_VERSION" -p:CreateRidSpecificToolPackages=false -p:IncludeSymbols=false --output artifacts/nupkg
+          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj -r linux-x64 -c Release -p:Version="$PACKAGE_VERSION" --output artifacts/nupkg
+          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj -r any -c Release -p:Version="$PACKAGE_VERSION" -p:PublishAot=false --output artifacts/nupkg
+          ls -l artifacts/nupkg
+      # Installing the pointer package from the local feed must select
+      # the linux-x64 Native AOT package (not the portable `any` one);
+      # prove it from the installed shape, then run the native binary
+      # and transfer through it.
+      - name: Tool package install smoke test
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          PACKAGE_VERSION: 1.0.0-alpha.${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path artifacts/tools --add-source artifacts/nupkg dotnet-piping-server --version "$PACKAGE_VERSION"
+          find artifacts/tools/.store -maxdepth 3
+          # The store is keyed by the requested (pointer) package; the
+          # selected RID package lives underneath it, and the command
+          # symlink points into its tools/any/linux-x64 payload.
+          test -d "artifacts/tools/.store/dotnet-piping-server/$PACKAGE_VERSION/dotnet-piping-server.linux-x64"
+          case "$(readlink artifacts/tools/piping-server)" in
+            *dotnet-piping-server.linux-x64*/tools/any/linux-x64/dotnet-piping-server) ;;
+            *) echo "::error::piping-server does not resolve into the linux-x64 package"; exit 1 ;;
+          esac
+          test "$(artifacts/tools/piping-server --version)" = "$PACKAGE_VERSION"
           artifacts/tools/piping-server --help
+          # The portable `any` package installs and runs on its own too.
+          dotnet tool install --tool-path artifacts/tools-any --add-source artifacts/nupkg dotnet-piping-server.any --version "$PACKAGE_VERSION"
+          test "$(artifacts/tools-any/piping-server --version)" = "$PACKAGE_VERSION"
+          artifacts/tools/piping-server --host 127.0.0.1 --http-port 18080 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS --max-time 5 http://127.0.0.1:18080/version; then break; fi
+            sleep 0.2
+          done
+          test "$(curl -fsS --max-time 5 http://127.0.0.1:18080/version)" = "$PACKAGE_VERSION"
+          curl -fsS --max-time 15 http://127.0.0.1:18080/ci-smoke -o artifacts/received.txt &
+          receiver_pid=$!
+          sleep 1
+          printf 'hello-aot' | curl -fsS --max-time 15 -T - http://127.0.0.1:18080/ci-smoke
+          wait "$receiver_pid"
+          test "$(cat artifacts/received.txt)" = "hello-aot"
       - name: Upload nupkg artifact
         if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v7
@@ -114,6 +170,79 @@ jobs:
           name: nupkg
           path: artifacts/nupkg/*
           if-no-files-found: error
+
+  # Native AOT pack for the RIDs the ubuntu leg cannot build, so a
+  # broken win/osx AOT link (or symbol leak into the package) fails in
+  # CI instead of at release time. linux-x64 and `any` are packed and
+  # smoke-tested in the build job above. Not a required check; the
+  # required build (ubuntu/windows/macos-latest) names are unchanged.
+  aot:
+    name: build-aot-${{ matrix.rid }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-latest
+            rid: osx-x64
+          - os: macos-latest
+            rid: osx-arm64
+    env:
+      PACKAGE_VERSION: 1.0.0-alpha.${{ github.run_number }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj \
+            -r "${{ matrix.rid }}" -c Release -o artifacts/nupkg \
+            -p:Version="$PACKAGE_VERSION"
+          ls -l artifacts/nupkg
+      # Verify the package contents and run the packaged executable
+      # (osx-x64 is packed on an arm64 runner, so check its
+      # architecture instead of executing it).
+      - name: Verify and smoke test package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, sys, zipfile
+          rid = os.environ["RID"]
+          version = os.environ["PACKAGE_VERSION"]
+          pkg = f"artifacts/nupkg/dotnet-piping-server.{rid}.{version}.nupkg"
+          names = zipfile.ZipFile(pkg).namelist()
+          print("\n".join(names))
+          ext = ".exe" if rid == "win-x64" else ""
+          entry = f"tools/any/{rid}/dotnet-piping-server{ext}"
+          assert entry in names, f"{entry} missing from {pkg}"
+          bad = [n for n in names if n.endswith((".pdb", ".dbg", ".dwarf")) or ".dSYM/" in n]
+          assert not bad, f"symbol files leaked into {pkg}: {bad}"
+          os.makedirs("artifacts/smoke", exist_ok=True)
+          data = zipfile.ZipFile(pkg).read(entry)
+          dest = f"artifacts/smoke/dotnet-piping-server{ext}"
+          open(dest, "wb").write(data)
+          os.chmod(dest, 0o755)
+          PY
+          if [ "${{ matrix.rid }}" = "osx-x64" ]; then
+            file artifacts/smoke/dotnet-piping-server
+            file artifacts/smoke/dotnet-piping-server | grep -q 'x86_64'
+          elif [ "${{ matrix.rid }}" = "win-x64" ]; then
+            version=$(artifacts/smoke/dotnet-piping-server.exe --version | tr -d '\r')
+            test "$version" = "$PACKAGE_VERSION"
+          else
+            version=$(artifacts/smoke/dotnet-piping-server --version | tr -d '\r')
+            test "$version" = "$PACKAGE_VERSION"
+          fi
+        env:
+          RID: ${{ matrix.rid }}
 
   # Sticky PR comment with the coverage table from the ubuntu leg.
   # Separate job so pull-requests: write is granted only here, and

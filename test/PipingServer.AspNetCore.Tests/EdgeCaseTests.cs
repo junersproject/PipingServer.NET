@@ -81,8 +81,8 @@ namespace PipingServer.AspNetCore.Tests
         [TestMethod]
         public void OptionsDefaultVersionParsing()
         {
-            Assert.AreEqual("1.0.0-alpha.2", PipingServerOptions.DefaultVersion(null));
-            Assert.AreEqual("1.0.0-alpha.2", PipingServerOptions.DefaultVersion(string.Empty));
+            Assert.AreEqual("1.0.0-alpha.3", PipingServerOptions.DefaultVersion(null));
+            Assert.AreEqual("1.0.0-alpha.3", PipingServerOptions.DefaultVersion(string.Empty));
             Assert.AreEqual("2.0.0", PipingServerOptions.DefaultVersion("2.0.0"));
             Assert.AreEqual("2.0.0", PipingServerOptions.DefaultVersion("2.0.0+abc123"));
             Assert.AreEqual(new PipingServerOptions().Version,

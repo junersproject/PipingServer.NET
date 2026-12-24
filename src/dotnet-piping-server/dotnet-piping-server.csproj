@@ -7,9 +7,38 @@
     <ToolCommandName>piping-server</ToolCommandName>
     <IsAotCompatible>true</IsAotCompatible>
     <IncludeSymbols>false</IncludeSymbols>
+    <StripSymbols>true</StripSymbols>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <!-- PublishAot is unconditional so that a RID-less `dotnet pack` produces the
+         top-level pointer package listing ToolPackageRuntimeIdentifiers, which
+         `dotnet tool install` / `dnx` resolve to the matching RID package (or the
+         portable `any` package on unlisted platforms). RID packs are Native AOT;
+         the `any` pack passes -p:PublishAot=false, and the pointer pack in
+         release.yml passes -p:CreateRidSpecificToolPackages=false because each
+         RID package is packed separately on its own OS. Ordinary build/test/
+         coverage runs do not publish, so they are unaffected. -->
+    <PublishAot>true</PublishAot>
+    <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;osx-x64;osx-arm64;any</ToolPackageRuntimeIdentifiers>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\PipingServer.AspNetCore\PipingServer.AspNetCore.csproj" />
     <InternalsVisibleTo Include="PipingServer.AspNetCore.Tests" />
   </ItemGroup>
+  <!-- Native AOT RID packages ship only the executable: suppress native
+       debug symbols and drop the referenced library's .pdb/.xml (and any
+       native .dbg/.dSYM bundle) that the publish output would otherwise
+       carry into the package. CopyOutputSymbolsToPublishDirectory=false
+       above also applies to the portable `any` pack; its shape is
+       otherwise unchanged. -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <NativeDebugSymbols>false</NativeDebugSymbols>
+  </PropertyGroup>
+  <Target Name="ExcludeSymbolsFromAotToolPackage"
+          AfterTargets="ComputeFilesToPublish"
+          Condition="'$(PublishAot)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(ResolvedFileToPublish.Extension)' == '.pdb' or '%(ResolvedFileToPublish.Extension)' == '.xml' or '%(ResolvedFileToPublish.Extension)' == '.dbg' or '%(ResolvedFileToPublish.Extension)' == '.dwarf' or $([System.String]::Copy('%(ResolvedFileToPublish.Identity)').Contains('.dSYM/')) or $([System.String]::Copy('%(ResolvedFileToPublish.Identity)').Contains('.dSYM\'))" />
+    </ItemGroup>
+  </Target>
 </Project>

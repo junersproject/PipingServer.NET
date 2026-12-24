@@ -263,6 +263,8 @@ namespace PipingServer.AspNetCore.Tests
                 Assert.AreEqual(5L, receiverResponse.Content.Headers.ContentLength);
                 Assert.IsNull(receiverResponse.Content.Headers.ContentType);
                 Assert.IsNull(receiverResponse.Content.Headers.ContentDisposition);
+                Assert.IsFalse(receiverResponse.Content.Headers.Contains("Content-Type"));
+                Assert.IsFalse(receiverResponse.Content.Headers.Contains("Content-Disposition"));
                 Assert.IsFalse(receiverResponse.Headers.Contains("X-Piping"));
                 Assert.IsFalse(
                     receiverResponse.Headers.Contains("Access-Control-Expose-Headers"));

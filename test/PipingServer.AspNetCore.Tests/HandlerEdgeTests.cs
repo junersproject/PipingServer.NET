@@ -621,12 +621,15 @@ namespace PipingServer.AspNetCore.Tests
             var receiverContext = Context("GET", "/x", abort.Token);
             var writer = new StubWriter
             {
-                OnFlush = _ => throw new OperationCanceledException(abort.Token),
+                OnFlush = _ =>
+                {
+                    abort.Cancel();
+                    throw new OperationCanceledException(abort.Token);
+                },
             };
             receiverContext.Features.Set<IHttpResponseBodyFeature>(new BodyFeature(writer));
             var handling = handler.HandleAsync(receiverContext, string.Empty);
             var pipe = await sender.Slot.Established.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            abort.Cancel();
             pipe.HeadersReady.TrySetResult(HeadersOutcome.Error("[ERROR] boom.\n"));
             _ = Task.Run(async () =>
             {
@@ -653,6 +656,61 @@ namespace PipingServer.AspNetCore.Tests
             var receiverTask = handler.HandleAsync(receiverContext, string.Empty);
             await Task.WhenAll(senderTask, receiverTask).WaitAsync(TimeSpan.FromSeconds(10));
             Assert.AreEqual("hello", Body(receiverContext));
+        }
+
+        [TestMethod]
+        public async Task MonitorExitsWhenRequestAbortedAsync()
+        {
+            var handler = Handler(new RendezvousStore());
+            using var abort = new CancellationTokenSource();
+            var context = Context("PUT", "/x", abort.Token);
+            using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            udp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+            context.Features.Set<IConnectionSocketFeature>(new SocketFeature(udp));
+            var monitor = handler.MonitorDisconnectAsync(context, CancellationToken.None);
+            await Task.Delay(300);
+            abort.Cancel();
+            await monitor.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        [TestMethod]
+        public async Task AllReceiversAbortMidTransferAsync()
+        {
+            await using var app = await TestApp.CreateAsync();
+            using var source = TestUtil.Timeout();
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var sender = Task.Run(async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, "/abort-mid");
+                request.Content = new GatedContent("first-", "second", gate.Task);
+                using var response = await app.Client.SendAsync(
+                    request, HttpCompletionOption.ResponseHeadersRead, source.Token);
+                return await TestUtil.ReadStringAsync(response, source.Token);
+            }, source.Token);
+            using var receiverAbort = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
+            var receiver = Task.Run(async () =>
+            {
+                try
+                {
+                    using var response = await app.Client.GetAsync(
+                        "/abort-mid", HttpCompletionOption.ResponseHeadersRead, receiverAbort.Token);
+                    await using var stream = await response.Content.ReadAsStreamAsync(receiverAbort.Token);
+                    var buffer = new byte[6];
+                    await stream.ReadExactlyAsync(buffer, receiverAbort.Token);
+                    return Encoding.UTF8.GetString(buffer);
+                }
+                catch (Exception e) when (e is OperationCanceledException or HttpRequestException)
+                {
+                    return null;
+                }
+            }, source.Token);
+            Assert.AreEqual("first-", await receiver.WaitAsync(source.Token));
+            receiverAbort.Cancel();
+            await Task.Delay(300, source.Token);
+            gate.SetResult();
+            var senderBody = await sender;
+            StringAssert.Contains(senderBody, "[INFO] A receiver aborted.\n");
+            StringAssert.Contains(senderBody, "All receiver(s) was/were aborted halfway.");
         }
     }
 }

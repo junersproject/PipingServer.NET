@@ -235,7 +235,7 @@ namespace PipingServer.AspNetCore.Internal
                 // establishment race via Unregister* returning the pipe.
                 if (aborted.Task.IsCompleted)
                     return (WaitOutcome.Aborted, default);
-                if (completed == task)
+                if (completed == task && timeout?.IsCompleted != true)
                     return (WaitOutcome.Completed, await task.ConfigureAwait(false));
                 return (WaitOutcome.TimedOut, default);
             }
@@ -456,7 +456,7 @@ namespace PipingServer.AspNetCore.Internal
         // response), so RequestAborted can stay unfired while a sender is
         // stalled. Poll the socket (when the host exposes it) and abort the
         // context on close, which fires RequestAborted for the fan-out.
-        async Task MonitorDisconnectAsync(HttpContext context, CancellationToken cancellationToken)
+        internal async Task MonitorDisconnectAsync(HttpContext context, CancellationToken cancellationToken)
         {
             var socket = context.Features.Get<IConnectionSocketFeature>()?.Socket;
             if (socket is null)

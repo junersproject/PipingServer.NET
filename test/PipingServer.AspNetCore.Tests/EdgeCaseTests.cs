@@ -273,6 +273,14 @@ namespace PipingServer.AspNetCore.Tests
             await Task.CompletedTask;
         }
 
+        static int FreePort()
+        {
+            using var listener = new System.Net.Sockets.TcpListener(
+                System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        }
+
         async Task<IReadOnlyCollection<string>> StartAndStopAsync(string[] args)
         {
             using var source = TestUtil.Timeout(30);
@@ -294,12 +302,62 @@ namespace PipingServer.AspNetCore.Tests
         {
             var any = await StartAndStopAsync(new[] { "--http-port", "0" });
             Assert.IsTrue(any.Any(u => u.StartsWith("http://", StringComparison.Ordinal)), string.Join(',', any));
+            // Kestrel does not support dynamic ports with ListenLocalhost.
             var localhost = await StartAndStopAsync(
-                new[] { "--host", "localhost", "--http-port", "0" });
+                new[] { "--host", "localhost", "--http-port", FreePort().ToString() });
             Assert.IsTrue(localhost.Count >= 1);
             var loopback = await StartAndStopAsync(
                 new[] { "--host", "127.0.0.1", "--http-port", "0" });
             Assert.IsTrue(loopback.Any(u => u.Contains("127.0.0.1")), string.Join(',', loopback));
+        }
+
+        [TestMethod]
+        public async Task StartFailureReturnsErrorAsync()
+        {
+            using var source = TestUtil.Timeout();
+            var stderr = new StringWriter();
+            // Dynamic port binding with localhost is rejected by Kestrel.
+            var exit = await Program.RunAsync(
+                new[] { "--host", "localhost", "--http-port", "0" },
+                new StringWriter(), stderr, source.Token);
+            Assert.AreEqual(2, exit);
+            StringAssert.Contains(stderr.ToString(), "Failed to start the server");
+        }
+
+        [TestMethod]
+        public async Task StopAppTimeoutIsSwallowedAsync()
+        {
+            using var source = TestUtil.Timeout();
+            Microsoft.AspNetCore.Builder.WebApplication? captured = null;
+            var started = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var run = Program.RunAsync(
+                new[] { "--host", "127.0.0.1", "--http-port", "0" },
+                new StringWriter(), new StringWriter(), source.Token,
+                app => { captured = app; started.TrySetResult(); });
+            await started.Task.WaitAsync(source.Token);
+            // Zero shutdown timeout on a running app must not throw.
+            await Program.StopAppAsync(captured!, TimeSpan.Zero);
+            await Program.StopAsync(
+                _ => throw new OperationCanceledException(), TimeSpan.FromSeconds(1));
+            captured!.Lifetime.StopApplication();
+            Assert.AreEqual(0, await run.WaitAsync(source.Token));
+        }
+
+        [TestMethod]
+        public async Task CallerCancellationStopsServerAsync()
+        {
+            using var source = TestUtil.Timeout();
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(source.Token);
+            var started = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            var run = Program.RunAsync(
+                new[] { "--host", "127.0.0.1", "--http-port", "0" },
+                new StringWriter(), new StringWriter(), stop.Token,
+                _ => started.TrySetResult());
+            await started.Task.WaitAsync(source.Token);
+            stop.Cancel();
+            Assert.AreEqual(0, await run.WaitAsync(source.Token));
         }
 
         [TestMethod]
@@ -311,15 +369,17 @@ namespace PipingServer.AspNetCore.Tests
             {
                 var (crt, key, cert) = CreateCertificateFiles(directory.FullName);
                 cert.Dispose();
-                string[] HttpsArgs(params string[] extra) => extra.Concat(new[]
+                string[] HttpsArgs(params string[] extra) => new[]
                 {
                     "--http-port", "0", "--enable-https", "--https-port", "0",
                     "--key-path", key, "--crt-path", crt,
-                }).ToArray();
+                }.Concat(extra).ToArray();
                 var any = await StartAndStopAsync(HttpsArgs());
                 Assert.IsTrue(any.Any(u => u.StartsWith("https://", StringComparison.Ordinal)),
                     string.Join(',', any));
-                var localhost = await StartAndStopAsync(HttpsArgs("--host", "localhost"));
+                var localhost = await StartAndStopAsync(HttpsArgs(
+                    "--host", "localhost", "--http-port", FreePort().ToString(),
+                    "--https-port", FreePort().ToString()));
                 Assert.IsTrue(localhost.Any(u => u.StartsWith("https://", StringComparison.Ordinal)));
                 var loopback = await StartAndStopAsync(HttpsArgs("--host", "127.0.0.1"));
                 Assert.IsTrue(loopback.Any(u => u.StartsWith("https://127.0.0.1", StringComparison.Ordinal)),

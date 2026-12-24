@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
-using Microsoft.Extensions.Hosting;
 using PipingServer.AspNetCore;
 
 namespace PipingServer.Tool
@@ -93,23 +92,59 @@ namespace PipingServer.Tool
                 }
             });
             builder.Services.AddPipingServer();
-            await using var app = builder.Build();
-            app.MapPipingServer();
-            using var startedRegistration = app.Lifetime.ApplicationStarted.Register(
-                () => onStarted?.Invoke(app));
+            WebApplication app;
             try
             {
-                await ((IHost)app).RunAsync(cancellationToken).ConfigureAwait(false);
+                app = builder.Build();
+                app.MapPipingServer();
+                await app.StartAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception e) when (e is not OperationCanceledException)
             {
-                // Caller-requested shutdown (tests).
+                certificate?.Dispose();
+                await stderr.WriteLineAsync($"Failed to start the server: {e.Message}")
+                    .ConfigureAwait(false);
+                return 2;
+            }
+            try
+            {
+                onStarted?.Invoke(app);
+                var stopping = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                using var registration = app.Lifetime.ApplicationStopping.Register(
+                    static state => ((TaskCompletionSource)state!).TrySetResult(), stopping);
+                try
+                {
+                    await stopping.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Caller-requested shutdown (tests); stop below.
+                }
+                await StopAppAsync(app, TimeSpan.FromSeconds(10)).ConfigureAwait(false);
             }
             finally
             {
                 certificate?.Dispose();
             }
             return 0;
+        }
+
+        internal static Task StopAppAsync(WebApplication app, TimeSpan timeout)
+            => StopAsync(app.StopAsync, timeout);
+
+        internal static async Task StopAsync(
+            Func<CancellationToken, Task> stop, TimeSpan timeout)
+        {
+            using var stopTimeout = new CancellationTokenSource(timeout);
+            try
+            {
+                await stop(stopTimeout.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Shutdown timed out; the process is exiting anyway.
+            }
         }
 
         internal static (X509Certificate2 Certificate, X509Certificate2Collection? Chain)

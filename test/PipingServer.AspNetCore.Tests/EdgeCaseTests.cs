@@ -85,8 +85,8 @@ namespace PipingServer.AspNetCore.Tests
         [Test]
         public async Task OptionsDefaultVersionParsing()
         {
-            await Assert.That(PipingServerOptions.DefaultVersion(null)).IsEqualTo("1.0.0-alpha.4");
-            await Assert.That(PipingServerOptions.DefaultVersion(string.Empty)).IsEqualTo("1.0.0-alpha.4");
+            await Assert.That(PipingServerOptions.DefaultVersion(null)).IsEqualTo("1.0.0");
+            await Assert.That(PipingServerOptions.DefaultVersion(string.Empty)).IsEqualTo("1.0.0");
             await Assert.That(PipingServerOptions.DefaultVersion("2.0.0")).IsEqualTo("2.0.0");
             await Assert.That(PipingServerOptions.DefaultVersion("2.0.0+abc123")).IsEqualTo("2.0.0");
             await Assert.That(PipingServerOptions.DefaultVersion(new PipingServerOptions().Version + "+meta"))

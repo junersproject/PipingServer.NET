@@ -24,7 +24,7 @@ namespace PipingServer.AspNetCore.Tests
                 .IsEqualTo("*");
             var body = await TestUtil.ReadStringAsync(response, source.Token);
             await Assert.That(body).EndsWith("\n");
-            await Assert.That(body).IsEqualTo("1.0.0-alpha.4\n");
+            await Assert.That(body).IsEqualTo("1.0.0\n");
         }
 
         [Test]
@@ -38,7 +38,7 @@ namespace PipingServer.AspNetCore.Tests
             await Assert.That(response.Headers.GetValues("Access-Control-Allow-Origin").Single())
                 .IsEqualTo("*");
             var body = await TestUtil.ReadStringAsync(response, source.Token);
-            await Assert.That(body).StartsWith("Help for Piping Server 1.0.0-alpha.4\n");
+            await Assert.That(body).StartsWith("Help for Piping Server 1.0.0\n");
             await Assert.That(body).Contains("curl http://localhost/mypath");
             await Assert.That(body).Contains("curl -T myfile http://localhost/mypath");
         }

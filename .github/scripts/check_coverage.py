@@ -48,6 +48,19 @@ def main():
                              "written even when a threshold fails")
     args = parser.parse_args()
 
+    def write_failure_summary(message):
+        # So a PR comment can still report a broken collection setup
+        # instead of silently showing the previous run's numbers.
+        if not args.summary_markdown:
+            return
+        try:
+            with open(args.summary_markdown, "w", encoding="utf-8") as fh:
+                fh.write("## Coverage\n\n**Gate: ❌ failed**\n\n"
+                         f"{message}\n")
+        except OSError as error:
+            print(f"warning: cannot write summary "
+                  f"{args.summary_markdown}: {error}", file=sys.stderr)
+
     # (assembly, class, filename, line) -> [hits, branch_covered, branch_total]
     # Class name is part of the key so compiler-generated classes
     # (lambdas, state machines) sharing a line with their enclosing
@@ -60,6 +73,8 @@ def main():
         except (OSError, ET.ParseError) as error:
             print(f"error: cannot read coverage report {path}: {error}",
                   file=sys.stderr)
+            write_failure_summary(
+                f"Coverage report could not be read: `{path}`.")
             return 1
         for package in root.iter("package"):
             assembly = package.get("name")
@@ -108,6 +123,8 @@ def main():
     if not lines:
         print("error: merged coverage is empty; coverage collection is broken",
               file=sys.stderr)
+        write_failure_summary(
+            "Merged coverage is empty; coverage collection is broken.")
         return 1
 
     per_assembly = defaultdict(lambda: [0, 0, 0, 0])  # line cov/total, branch cov/total
@@ -183,16 +200,43 @@ def main():
             f"| **TOTAL (product)** | **{total[0]}/{total[1]} "
             f"({line_pct:.2f}%)** | **{total[2]}/{total[3]} "
             f"({branch_pct:.2f}%)** |")
+        # Uncovered lines, deduplicated per file (several classes can
+        # share a source line), capped so a badly broken change does
+        # not produce an enormous PR comment.
+        uncovered_locations = set()
+        for (_assembly, filename), numbers in uncovered.items():
+            for number in numbers:
+                uncovered_locations.add((filename, number))
+        uncovered_entries = [
+            f"{filename}:{number}"
+            for filename, number in sorted(uncovered_locations)]
+        max_uncovered = 50
+        if uncovered_entries:
+            shown = uncovered_entries[:max_uncovered]
+            uncovered_lines = [
+                f"Uncovered lines ({len(uncovered_entries)}):",
+                "",
+                *[f"- `{entry.replace('`', '').replace(chr(10), ' ')}`"
+                  for entry in shown],
+            ]
+            if len(uncovered_entries) > max_uncovered:
+                uncovered_lines.append(
+                    f"- … and {len(uncovered_entries) - max_uncovered} more")
+            uncovered_lines.append("")
+        else:
+            uncovered_lines = ["No uncovered lines.", ""]
+        gate = "❌ failed" if failed else "✅ passed"
         table = "\n".join([
             "## Coverage",
+            "",
+            f"**Gate: {gate}** (product line >= {args.min_line:g}%, "
+            f"branch >= {args.min_branch:g}%)",
             "",
             "| Assembly | Line | Branch |",
             "| --- | ---: | ---: |",
             *rows,
             "",
-            f"Thresholds: product line >= {args.min_line:g}%, "
-            f"branch >= {args.min_branch:g}%.",
-            "",
+            *uncovered_lines,
         ])
         try:
             with open(args.summary_markdown, "w", encoding="utf-8") as fh:

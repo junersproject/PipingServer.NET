@@ -67,6 +67,9 @@ jobs:
           echo "coverage reports: ${reports[*]-}"
           test "${#reports[@]}" -eq 1
           test -s "${reports[0]}"
+      - name: Test coverage scripts
+        if: matrix.os == 'ubuntu-latest'
+        run: python3 -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Check coverage thresholds
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -111,3 +114,39 @@ jobs:
           name: nupkg
           path: artifacts/nupkg/*
           if-no-files-found: error
+
+  # Sticky PR comment with the coverage table from the ubuntu leg.
+  # Separate job so pull-requests: write is granted only here, and
+  # always() so a failed gate still gets its comment. Fork PRs are
+  # skipped (their token is read-only); never switch this to
+  # pull_request_target, which would run PR code with a write token.
+  coverage-comment:
+    if: always() && !cancelled() && github.event_name == 'pull_request' && needs.build.result != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: coverage-comment-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        continue-on-error: true
+      - name: Download coverage artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: coverage
+          path: TestResults
+        continue-on-error: true
+      - name: Post coverage comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          COVERAGE_SUMMARY: TestResults/summary.md
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 .github/scripts/pr_coverage_comment.py
+        continue-on-error: true

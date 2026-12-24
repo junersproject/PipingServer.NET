@@ -1,0 +1,309 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing git tag to publish
+        required: true
+        type: string
+
+# One release run per tag at a time; never cancel a run that may already
+# have staged packages.
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_NOLOGO: true
+
+jobs:
+  # Build/test/pack runs repository code, so it gets no publishing
+  # credentials: only the attestation permissions. The publish job below
+  # receives the packed artifacts and never checks out or runs repo code.
+  build:
+    name: build-and-pack
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The tag is the version source of truth: v<version> overrides the
+      # default <Version> in Directory.Build.props at build/pack time.
+      # Validate it up front, before anything is built or staged, since
+      # it also becomes part of the staging group and release name.
+      - name: Resolve version from tag
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$RELEASE_TAG"
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$ ]]; then
+            echo "::error::Release tag must look like v<version> (strict SemVer, no build metadata), got: $tag"
+            exit 1
+          fi
+          # The input must name an existing tag pointing at the checked
+          # out commit, not e.g. a branch that happens to look like one.
+          if ! tag_commit=$(git rev-parse --verify --quiet "refs/tags/${tag}^{commit}"); then
+            echo "::error::Tag $tag does not exist"
+            exit 1
+          fi
+          if [ "$tag_commit" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Tag $tag points at $tag_commit, not the checked out commit"
+            exit 1
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "PACKAGE_VERSION=${tag#v}" >> "$GITHUB_ENV"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag (package version ${tag#v})"
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --configuration Release --no-restore "-p:Version=${PACKAGE_VERSION}" -p:ContinuousIntegrationBuild=true
+
+      - name: Test
+        run: dotnet test --configuration Release --no-build --verbosity normal
+
+      - name: Pack
+        run: |
+          dotnet pack src/PipingServer.AspNetCore/PipingServer.AspNetCore.csproj -c Release -o artifacts/nuget --no-build "-p:Version=${PACKAGE_VERSION}" -p:ContinuousIntegrationBuild=true
+          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj -c Release -o artifacts/nuget --no-build "-p:Version=${PACKAGE_VERSION}" -p:ContinuousIntegrationBuild=true
+
+      # Fail before staging if the pack output is not exactly the two
+      # packages (plus the library's symbol package) at the tag version.
+      - name: Verify packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l artifacts/nuget
+          for expected in \
+            "PipingServer.AspNetCore.${PACKAGE_VERSION}.nupkg" \
+            "PipingServer.AspNetCore.${PACKAGE_VERSION}.snupkg" \
+            "dotnet-piping-server.${PACKAGE_VERSION}.nupkg"; do
+            if [ ! -f "artifacts/nuget/$expected" ]; then
+              echo "::error::Expected package artifacts/nuget/$expected is missing"
+              exit 1
+            fi
+          done
+          count=$(find artifacts/nuget -type f | wc -l)
+          if [ "$count" -ne 3 ]; then
+            echo "::error::Expected exactly 3 files in artifacts/nuget, found $count"
+            exit 1
+          fi
+
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            artifacts/nuget/*.nupkg
+            artifacts/nuget/*.snupkg
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: nuget-packages
+          path: artifacts/nuget/*
+          if-no-files-found: error
+
+  publish:
+    name: publish-packages-and-release
+    needs: build
+    runs-on: ubuntu-latest
+    # Must match the Environment in the nuget.org Trusted Publishing
+    # policy for this repository (workflow file release.yml).
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      artifact-metadata: write
+    env:
+      RELEASE_TAG: ${{ needs.build.outputs.tag }}
+      PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Check NUGET_USER is set
+        env:
+          NUGET_USER: ${{ vars.NUGET_USER || secrets.NUGET_USER }}
+        shell: bash
+        run: |
+          if [ -z "$NUGET_USER" ]; then
+            echo "::error::NUGET_USER is not set (organization/repository/environment variable or secret)"
+            exit 1
+          fi
+
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages
+          path: artifacts/nuget
+
+      # `dotnet package stage push` needs the .NET 11 SDK (the packages
+      # themselves target net10.0 and were built in the build job).
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 11.0.x
+
+      # Trusted Publishing: exchange the GitHub OIDC token for a
+      # short-lived nuget.org API key. NUGET_USER is the nuget.org
+      # username that created the policy (not the package owner org).
+      - name: NuGet login
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER || secrets.NUGET_USER }}
+
+      # Stage (not publish) both packages as one group; a human promotes
+      # the group on nuget.org after checking it. The library's .snupkg
+      # sibling is picked up automatically; the tool package has none.
+      - name: Stage packages to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg in \
+            "artifacts/nuget/PipingServer.AspNetCore.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/nuget/dotnet-piping-server.${PACKAGE_VERSION}.nupkg"; do
+            dotnet package stage push "$pkg" \
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json \
+              --group "pipingserver-${RELEASE_TAG}"
+          done
+
+      # Artifact metadata is supplementary information: a registration
+      # failure must not block the release (reaching NuGet staging is
+      # the main path), so this step is continue-on-error and failures
+      # surface in the log instead.
+      - name: Register artifact metadata storage records
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          failures=0
+          for pkg in artifacts/nuget/*.nupkg; do
+            case "$pkg" in
+              *.snupkg)
+                continue
+                ;;
+            esac
+            # The two package IDs and the version are known exactly, so
+            # strip the known version suffix instead of parsing SemVer
+            # out of the file name (a greedy parse mis-splits prerelease
+            # versions like 1.0.0-preview.1.2.3).
+            filename="$(basename "$pkg" .nupkg)"
+            package_id="${filename%.${PACKAGE_VERSION}}"
+            version="$PACKAGE_VERSION"
+            case "$package_id" in
+              PipingServer.AspNetCore|dotnet-piping-server) ;;
+              *)
+                echo "::warning::Unexpected package file ${pkg}; skipping storage record."
+                failures=$((failures + 1))
+                continue
+                ;;
+            esac
+            digest="sha256:$(sha256sum "$pkg" | cut -d' ' -f1)"
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::warning::Could not compute sha256 digest for ${pkg}; skipping storage record."
+              failures=$((failures + 1))
+              continue
+            fi
+            echo "Registering storage record for ${package_id} ${version} (${digest})"
+            # repository is the repository name within the registry;
+            # for NuGet that is the package ID. Without it the linked
+            # artifacts page shows "Artifact repository: None detected".
+            if ! gh api --method POST "orgs/${{ github.repository_owner }}/artifacts/metadata/storage-record" \
+              -f name="$package_id" \
+              -f repository="$package_id" \
+              -f digest="$digest" \
+              -f registry_url="https://www.nuget.org/" \
+              -f version="$version" \
+              -f artifact_url="https://www.nuget.org/packages/${package_id}/${version}" \
+              -f status="active" \
+              -f github_repository="${{ github.event.repository.name }}"; then
+              echo "::warning::Failed to register storage record for ${package_id} ${version}"
+              failures=$((failures + 1))
+            fi
+          done
+          if [ "$failures" -ne 0 ]; then
+            echo "::error::${failures} storage record registration(s) failed"
+            exit 1
+          fi
+
+      - name: Publish to GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for pkg in artifacts/nuget/*.nupkg; do
+            case "$pkg" in
+              *.snupkg)
+                continue
+                ;;
+            esac
+            dotnet nuget push "$pkg" \
+              --api-key "$GITHUB_TOKEN" \
+              --source "https://nuget.pkg.github.com/${{ github.repository_owner }}/index.json" \
+              --no-symbols \
+              --skip-duplicate
+          done
+
+      - name: Create GitHub Release and Upload Assets
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(artifacts/nuget/*.nupkg artifacts/nuget/*.snupkg)
+          extra_args=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            extra_args+=(--prerelease)
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            if [ ${#assets[@]} -gt 0 ]; then
+              gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            fi
+          else
+            gh release create "$RELEASE_TAG" \
+              "${assets[@]}" \
+              --verify-tag \
+              --title "$RELEASE_TAG" \
+              --generate-notes \
+              "${extra_args[@]}"
+          fi

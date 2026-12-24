@@ -16,9 +16,9 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_NOLOGO: true
 
-# NOTE: Publishing (NuGet / GitHub Packages) is intentionally not part of
-# this workflow yet. Packages are packed and uploaded as artifacts only;
-# the publish method (trusted publishing etc.) is still to be decided.
+# NOTE: Publishing is not part of this workflow. Packages are packed and
+# uploaded as artifacts only; releases go through release.yml (tag push
+# stages to nuget.org via Trusted Publishing, then a human promotes).
 
 jobs:
   build:

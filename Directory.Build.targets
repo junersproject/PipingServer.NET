@@ -13,9 +13,7 @@
   </PropertyGroup>
   <!-- Central package versions. Only packages referenced by a project are listed here. -->
   <ItemGroup>
-    <PackageReference Update="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageReference Update="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
-    <PackageReference Update="MSTest.TestAdapter" Version="4.5.3" />
-    <PackageReference Update="MSTest.TestFramework" Version="4.5.3" />
+    <PackageReference Update="TUnit" Version="1.95.10" />
   </ItemGroup>
 </Project>

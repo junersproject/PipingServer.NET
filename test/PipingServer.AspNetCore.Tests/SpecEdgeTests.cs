@@ -6,17 +6,16 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using TUnit.Assertions.Enums;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace PipingServer.AspNetCore.Tests
 {
-    [TestClass]
     public class SpecEdgeTests
     {
-        [TestMethod]
+        [Test]
         public async Task MultipartOnlyFirstPartTransferredAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -29,10 +28,10 @@ namespace PipingServer.AspNetCore.Tests
             var (_, receiverResponse, receiver) = await TestUtil.TransferAsync(
                 app.Client, "/multipart-first", multipart, source.Token);
             using (receiverResponse)
-                Assert.AreEqual("first", receiver);
+                await Assert.That(receiver).IsEqualTo("first");
         }
 
-        [TestMethod]
+        [Test]
         public async Task WaitingTimeoutDoesNotCutEstablishedStreamAsync()
         {
             await using var app = await TestApp.CreateAsync(
@@ -56,11 +55,11 @@ namespace PipingServer.AspNetCore.Tests
             // Well past the waiting timeout, but the transfer is established.
             await Task.Delay(900, source.Token);
             gate.SetResult();
-            Assert.AreEqual("first-second", await receiver);
-            StringAssert.Contains(await sender, "[INFO] Sent successfully!\n");
+            await Assert.That(await receiver).IsEqualTo("first-second");
+            await Assert.That(await sender).Contains("[INFO] Sent successfully!\n");
         }
 
-        [TestMethod]
+        [Test]
         public async Task PathReusableAfterTransferAndBinaryIntegrityAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -80,12 +79,12 @@ namespace PipingServer.AspNetCore.Tests
                 using var receiverResponse = await app.Client.GetAsync(
                     "/binary", HttpCompletionOption.ResponseHeadersRead, source.Token);
                 var received = await receiverResponse.Content.ReadAsByteArrayAsync(source.Token);
-                CollectionAssert.AreEqual(payload, received);
-                StringAssert.Contains(await sender, "[INFO] Sent successfully!\n");
+                await Assert.That(received).IsEquivalentTo(payload, CollectionOrdering.Matching);
+                await Assert.That(await sender).Contains("[INFO] Sent successfully!\n");
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task ReservedPathsAreCaseSensitiveAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -95,10 +94,10 @@ namespace PipingServer.AspNetCore.Tests
                 app.Client, "/VERSION",
                 new StringContent("pipe", Encoding.UTF8, "text/plain"), source.Token);
             using (receiverResponse)
-                Assert.AreEqual("pipe", receiver);
+                await Assert.That(receiver).IsEqualTo("pipe");
         }
 
-        [TestMethod]
+        [Test]
         public async Task PercentEncodedPathMatchesDecodedAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -114,11 +113,12 @@ namespace PipingServer.AspNetCore.Tests
             await Task.Delay(200, source.Token);
             using var receiverResponse = await app.Client.GetAsync(
                 "/a b", HttpCompletionOption.ResponseHeadersRead, source.Token);
-            Assert.AreEqual("space", await TestUtil.ReadStringAsync(receiverResponse, source.Token));
+            await Assert.That(await TestUtil.ReadStringAsync(receiverResponse, source.Token))
+                .IsEqualTo("space");
             await sender;
         }
 
-        [TestMethod]
+        [Test]
         public async Task NQueryVariantsAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -126,51 +126,51 @@ namespace PipingServer.AspNetCore.Tests
             foreach (var query in new[] { "?n=1.5", "?n=", "?n=99999999999999999999" })
             {
                 using var response = await app.Client.GetAsync("/x" + query, source.Token);
-                Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, query);
+                await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest).Because(query);
             }
             // n=+1 is accepted (leading sign), as upstream parseInt does.
             var (_, receiverResponse, receiver) = await TestUtil.TransferAsync(
                 app.Client, "/plus?n=%2B1",
                 new StringContent("plus", Encoding.UTF8, "text/plain"), source.Token);
             using (receiverResponse)
-                Assert.AreEqual("plus", receiver);
+                await Assert.That(receiver).IsEqualTo("plus");
         }
 
-        [TestMethod]
+        [Test]
         public async Task OptionsWithoutPrivateNetworkRequestAsync()
         {
             await using var app = await TestApp.CreateAsync();
             using var source = TestUtil.Timeout();
             using var request = new HttpRequestMessage(HttpMethod.Options, "/x");
             using var response = await app.Client.SendAsync(request, source.Token);
-            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
-            Assert.IsFalse(response.Headers.Contains("Access-Control-Allow-Private-Network"));
-            Assert.AreEqual("Access-Control-Request-Private-Network",
-                response.Headers.GetValues("Vary").Single());
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            await Assert.That(response.Headers.Contains("Access-Control-Allow-Private-Network")).IsFalse();
+            await Assert.That(response.Headers.GetValues("Vary").Single())
+                .IsEqualTo("Access-Control-Request-Private-Network");
             using var request2 = new HttpRequestMessage(HttpMethod.Options, "/x");
             request2.Headers.Add("Access-Control-Request-Private-Network", "false");
             using var response2 = await app.Client.SendAsync(request2, source.Token);
-            Assert.IsFalse(response2.Headers.Contains("Access-Control-Allow-Private-Network"));
+            await Assert.That(response2.Headers.Contains("Access-Control-Allow-Private-Network")).IsFalse();
         }
 
-        [TestMethod]
+        [Test]
         public async Task NoscriptFileModeAndEmptyPathAsync()
         {
             await using var app = await TestApp.CreateAsync();
             using var source = TestUtil.Timeout();
             using var response = await app.Client.GetAsync("/noscript", source.Token);
             var body = await TestUtil.ReadStringAsync(response, source.Token);
-            StringAssert.Contains(body, "name=\"input_file\" disabled");
-            StringAssert.Contains(body, "value=\"file\" checked");
-            Assert.IsFalse(body.Contains("action=\"/", StringComparison.Ordinal));
+            await Assert.That(body).Contains("name=\"input_file\" disabled");
+            await Assert.That(body).Contains("value=\"file\" checked");
+            await Assert.That(body.Contains("action=\"/", StringComparison.Ordinal)).IsFalse();
             using var response2 = await app.Client.GetAsync(
                 "/noscript?path=abc&mode=file", source.Token);
             var body2 = await TestUtil.ReadStringAsync(response2, source.Token);
-            StringAssert.Contains(body2, "action=\"/abc\"");
-            StringAssert.Contains(body2, "name=\"input_file\">");
+            await Assert.That(body2).Contains("action=\"/abc\"");
+            await Assert.That(body2).Contains("name=\"input_file\">");
         }
 
-        [TestMethod]
+        [Test]
         public async Task CustomVersionAndMountSlashAsync()
         {
             await using var app = await TestApp.CreateAsync(
@@ -178,23 +178,23 @@ namespace PipingServer.AspNetCore.Tests
                 configure: options => options.Version = "9.9.9-test");
             using var source = TestUtil.Timeout();
             using var response = await app.Client.GetAsync("/version", source.Token);
-            Assert.AreEqual("9.9.9-test\n", await TestUtil.ReadStringAsync(response, source.Token));
+            await Assert.That(await TestUtil.ReadStringAsync(response, source.Token))
+                .IsEqualTo("9.9.9-test\n");
             using var help = await app.Client.GetAsync("/help", source.Token);
-            StringAssert.StartsWith(
-                await TestUtil.ReadStringAsync(help, source.Token),
-                "Help for Piping Server 9.9.9-test\n");
+            await Assert.That(await TestUtil.ReadStringAsync(help, source.Token))
+                .StartsWith("Help for Piping Server 9.9.9-test\n");
         }
 
-        [TestMethod]
-        public void NullArgumentsRejected()
+        [Test]
+        public async Task NullArgumentsRejected()
         {
-            Assert.ThrowsExactly<ArgumentNullException>(
-                () => PipingServerServiceCollectionExtensions.AddPipingServer(null!));
-            Assert.ThrowsExactly<ArgumentNullException>(
-                () => PipingServerEndpointRouteBuilderExtensions.MapPipingServer(null!));
+            await Assert.That(() => PipingServerServiceCollectionExtensions.AddPipingServer(null!))
+                .ThrowsExactly<ArgumentNullException>();
+            await Assert.That(() => PipingServerEndpointRouteBuilderExtensions.MapPipingServer(null!))
+                .ThrowsExactly<ArgumentNullException>();
         }
 
-        [TestMethod]
+        [Test]
         public async Task ServiceWorkerOtherValueAllowedAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -211,11 +211,11 @@ namespace PipingServer.AspNetCore.Tests
             request.Headers.Add("Service-Worker", "navigation-preload");
             using var receiverResponse = await app.Client.SendAsync(
                 request, HttpCompletionOption.ResponseHeadersRead, source.Token);
-            Assert.AreEqual("ok", await TestUtil.ReadStringAsync(receiverResponse, source.Token));
+            await Assert.That(await TestUtil.ReadStringAsync(receiverResponse, source.Token)).IsEqualTo("ok");
             await sender;
         }
 
-        [TestMethod]
+        [Test]
         public async Task HelpForwardedProtoAndHostAsync()
         {
             await using var app = await TestApp.CreateAsync();
@@ -225,7 +225,7 @@ namespace PipingServer.AspNetCore.Tests
             request.Headers.Host = "example.com:8443";
             using var response = await app.Client.SendAsync(request, source.Token);
             var body = await TestUtil.ReadStringAsync(response, source.Token);
-            StringAssert.Contains(body, "curl https://example.com:8443/mypath");
+            await Assert.That(body).Contains("curl https://example.com:8443/mypath");
         }
     }
 }

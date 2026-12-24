@@ -12,6 +12,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using TUnit.Assertions.Enums;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
@@ -19,47 +20,48 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 using PipingServer.AspNetCore.Internal;
 using PipingServer.Tool;
 
 namespace PipingServer.AspNetCore.Tests
 {
-    [TestClass]
     public class CliAndOptionsEdgeTests
     {
-        [TestMethod]
-        public void CliBooleanInlineAndHelpVersion()
+        [Test]
+        public async Task CliBooleanInlineAndHelpVersion()
         {
-            Assert.IsTrue(CliParser.TryParse(new[] { "--help=true" }, out var help, out _));
-            Assert.IsTrue(help.Help);
-            Assert.IsTrue(CliParser.TryParse(new[] { "--help=false" }, out var noHelp, out _));
-            Assert.IsFalse(noHelp.Help);
-            Assert.IsTrue(CliParser.TryParse(new[] { "--version" }, out var version, out _));
-            Assert.IsTrue(version.Version);
-            Assert.IsTrue(CliParser.TryParse(new[] { "--version=false" }, out var noVersion, out _));
-            Assert.IsFalse(noVersion.Version);
-            Assert.IsFalse(CliParser.TryParse(new[] { "--help=maybe" }, out _, out var error));
-            StringAssert.Contains(error ?? string.Empty, "--help is a boolean");
-            Assert.IsFalse(CliParser.TryParse(new[] { "--version=maybe" }, out _, out error));
-            StringAssert.Contains(error ?? string.Empty, "--version is a boolean");
-            Assert.IsFalse(CliParser.TryParse(new[] { "--enable-https=maybe" }, out _, out error));
-            StringAssert.Contains(error ?? string.Empty, "--enable-https is a boolean");
+            await Assert.That(CliParser.TryParse(new[] { "--help=true" }, out var help, out _)).IsTrue();
+            await Assert.That(help.Help).IsTrue();
+            await Assert.That(CliParser.TryParse(new[] { "--help=false" }, out var noHelp, out _)).IsTrue();
+            await Assert.That(noHelp.Help).IsFalse();
+            await Assert.That(CliParser.TryParse(new[] { "--version" }, out var version, out _)).IsTrue();
+            await Assert.That(version.Version).IsTrue();
+            await Assert.That(CliParser.TryParse(new[] { "--version=false" }, out var noVersion, out _))
+                .IsTrue();
+            await Assert.That(noVersion.Version).IsFalse();
+            await Assert.That(CliParser.TryParse(new[] { "--help=maybe" }, out _, out var error)).IsFalse();
+            await Assert.That(error ?? string.Empty).Contains("--help is a boolean");
+            await Assert.That(CliParser.TryParse(new[] { "--version=maybe" }, out _, out error)).IsFalse();
+            await Assert.That(error ?? string.Empty).Contains("--version is a boolean");
+            await Assert.That(CliParser.TryParse(new[] { "--enable-https=maybe" }, out _, out error))
+                .IsFalse();
+            await Assert.That(error ?? string.Empty).Contains("--enable-https is a boolean");
         }
 
-        [TestMethod]
-        public void CliHostAndMissingValues()
+        [Test]
+        public async Task CliHostAndMissingValues()
         {
             foreach (var host in new[] { "*", "+" })
             {
-                Assert.IsTrue(CliParser.TryParse(new[] { "--host", host }, out var options, out _), host);
-                Assert.IsNull(options.Host);
-                Assert.IsFalse(options.HostIsLocalhost);
+                await Assert.That(CliParser.TryParse(new[] { "--host", host }, out var options, out _))
+                    .IsTrue().Because(host);
+                await Assert.That(options.Host).IsNull();
+                await Assert.That(options.HostIsLocalhost).IsFalse();
             }
-            Assert.IsTrue(CliParser.TryParse(new[] { "--host", "::1" }, out var v6, out _));
-            Assert.AreEqual(IPAddress.IPv6Loopback, v6.Host);
-            Assert.IsTrue(CliParser.TryParse(new[] { "--http-port", "0" }, out var zero, out _));
-            Assert.AreEqual(0, zero.HttpPort);
+            await Assert.That(CliParser.TryParse(new[] { "--host", "::1" }, out var v6, out _)).IsTrue();
+            await Assert.That(v6.Host).IsEqualTo(IPAddress.IPv6Loopback);
+            await Assert.That(CliParser.TryParse(new[] { "--http-port", "0" }, out var zero, out _)).IsTrue();
+            await Assert.That(zero.HttpPort).IsEqualTo(0);
             foreach (var args in new[]
             {
                 new[] { "--host" },
@@ -74,69 +76,72 @@ namespace PipingServer.AspNetCore.Tests
                 new[] { "--enable-https", "--https-port", "8443", "--crt-path", "c.pem" },
             })
             {
-                Assert.IsFalse(CliParser.TryParse(args, out _, out var error), string.Join(' ', args));
-                Assert.IsFalse(string.IsNullOrEmpty(error), string.Join(' ', args));
+                await Assert.That(CliParser.TryParse(args, out _, out var error))
+                    .IsFalse().Because(string.Join(' ', args));
+                await Assert.That(string.IsNullOrEmpty(error)).IsFalse().Because(string.Join(' ', args));
             }
         }
 
-        [TestMethod]
-        public void OptionsDefaultVersionParsing()
+        [Test]
+        public async Task OptionsDefaultVersionParsing()
         {
-            Assert.AreEqual("1.0.0-alpha.4", PipingServerOptions.DefaultVersion(null));
-            Assert.AreEqual("1.0.0-alpha.4", PipingServerOptions.DefaultVersion(string.Empty));
-            Assert.AreEqual("2.0.0", PipingServerOptions.DefaultVersion("2.0.0"));
-            Assert.AreEqual("2.0.0", PipingServerOptions.DefaultVersion("2.0.0+abc123"));
-            Assert.AreEqual(new PipingServerOptions().Version,
-                PipingServerOptions.DefaultVersion(new PipingServerOptions().Version + "+meta"));
+            await Assert.That(PipingServerOptions.DefaultVersion(null)).IsEqualTo("1.0.0-alpha.4");
+            await Assert.That(PipingServerOptions.DefaultVersion(string.Empty)).IsEqualTo("1.0.0-alpha.4");
+            await Assert.That(PipingServerOptions.DefaultVersion("2.0.0")).IsEqualTo("2.0.0");
+            await Assert.That(PipingServerOptions.DefaultVersion("2.0.0+abc123")).IsEqualTo("2.0.0");
+            await Assert.That(PipingServerOptions.DefaultVersion(new PipingServerOptions().Version + "+meta"))
+                .IsEqualTo(new PipingServerOptions().Version);
         }
 
-        [TestMethod]
-        public void NormalizePatternValidation()
+        [Test]
+        public async Task NormalizePatternValidation()
         {
-            Assert.AreEqual(string.Empty, PipingServerEndpointRouteBuilderExtensions.NormalizePattern(null));
-            Assert.AreEqual(string.Empty, PipingServerEndpointRouteBuilderExtensions.NormalizePattern("/"));
-            Assert.AreEqual("/piping", PipingServerEndpointRouteBuilderExtensions.NormalizePattern("/piping/"));
-            Assert.ThrowsExactly<ArgumentException>(
-                () => PipingServerEndpointRouteBuilderExtensions.NormalizePattern("piping"));
+            await Assert.That(PipingServerEndpointRouteBuilderExtensions.NormalizePattern(null))
+                .IsEqualTo(string.Empty);
+            await Assert.That(PipingServerEndpointRouteBuilderExtensions.NormalizePattern("/"))
+                .IsEqualTo(string.Empty);
+            await Assert.That(PipingServerEndpointRouteBuilderExtensions.NormalizePattern("/piping/"))
+                .IsEqualTo("/piping");
+            await Assert.That(() => PipingServerEndpointRouteBuilderExtensions.NormalizePattern("piping"))
+                .ThrowsExactly<ArgumentException>();
             foreach (var pattern in new[] { "/{path}", "/a}", "/a*", "/a?b" })
-                Assert.ThrowsExactly<ArgumentException>(
-                    () => PipingServerEndpointRouteBuilderExtensions.NormalizePattern(pattern), pattern);
+                await Assert.That(() => PipingServerEndpointRouteBuilderExtensions.NormalizePattern(pattern))
+                    .ThrowsExactly<ArgumentException>().Because(pattern);
         }
 
-        [TestMethod]
-        public void HeaderRewritingAndSanitizing()
+        [Test]
+        public async Task HeaderRewritingAndSanitizing()
         {
             // A duplicated text/html later in the list must not slip past,
             // and a quoted comma does not split the value.
             var rewritten = PipingServerHandler.RewriteContentType(
                 new StringValues(new string?[] { null, "text/plain; note=\"a,b\"", "text/html; charset=utf-8" }));
-            Assert.AreEqual("text/plain; charset=utf-8", rewritten.ToString());
-            Assert.IsNull(PipingServerHandler.RewriteContentType(StringValues.Empty));
+            await Assert.That(rewritten.ToString()).IsEqualTo("text/plain; charset=utf-8");
+            await Assert.That(PipingServerHandler.RewriteContentType(StringValues.Empty)).IsNull();
             var plain = new StringValues("application/json");
-            Assert.AreEqual(plain.ToString(),
-                PipingServerHandler.RewriteContentType(plain).ToString());
-            Assert.AreEqual("text/plain",
-                PipingServerHandler.RewriteContentType(new StringValues("TEXT/HTML")).ToString());
+            await Assert.That(PipingServerHandler.RewriteContentType(plain).ToString())
+                .IsEqualTo(plain.ToString());
+            await Assert.That(PipingServerHandler.RewriteContentType(new StringValues("TEXT/HTML")).ToString())
+                .IsEqualTo("text/plain");
 
-            Assert.IsNull(PipingServerHandler.SanitizePartHeader(null));
-            Assert.AreEqual("attachment; filename=\"a.txt\"",
-                PipingServerHandler.SanitizePartHeader(
-                    new StringValues("attachment; filename=\"a.txt\"")).ToString());
+            await Assert.That(PipingServerHandler.SanitizePartHeader(null)).IsNull();
+            await Assert.That(PipingServerHandler.SanitizePartHeader(
+                    new StringValues("attachment; filename=\"a.txt\"")).ToString())
+                .IsEqualTo("attachment; filename=\"a.txt\"");
             var sanitized = PipingServerHandler.SanitizePartHeader(
                 new StringValues(new string?[] { "attachment; filename=\"日本語.txt\"", null }));
-            Assert.IsTrue(sanitized!.Value[0]!.All(c => c is >= ' ' and <= '~'), sanitized.Value[0]);
-            StringAssert.Contains(sanitized.Value[0]!, "%E6%97%A5");
-            Assert.AreEqual(string.Empty, sanitized.Value[1]);
+            await Assert.That(sanitized!.Value[0]!.All(c => c is >= ' ' and <= '~'))
+                .IsTrue().Because(sanitized.Value[0] ?? string.Empty);
+            await Assert.That(sanitized.Value[0]!).Contains("%E6%97%A5");
+            await Assert.That(sanitized.Value[1]).IsEqualTo(string.Empty);
 
-            CollectionAssert.AreEqual(
-                new[] { "\"a\\\"b,c\"", "d" },
-                PipingServerHandler.SplitOutsideQuotes("\"a\\\"b,c\",d"));
-            CollectionAssert.AreEqual(
-                new[] { "a", "b" }, PipingServerHandler.SplitOutsideQuotes("a,b"));
+            await Assert.That(PipingServerHandler.SplitOutsideQuotes("\"a\\\"b,c\",d"))
+                .IsEquivalentTo(new[] { "\"a\\\"b,c\"", "d" }, CollectionOrdering.Matching);
+            await Assert.That(PipingServerHandler.SplitOutsideQuotes("a,b"))
+                .IsEquivalentTo(new[] { "a", "b" }, CollectionOrdering.Matching);
         }
     }
 
-    [TestClass]
     public class ProgramTests
     {
         static (string Crt, string Key, X509Certificate2 Cert) CreateCertificateFiles(string directory)
@@ -154,39 +159,50 @@ namespace PipingServer.AspNetCore.Tests
             return (crt, key, cert);
         }
 
-        [TestMethod]
+        [Test]
         public async Task HelpVersionAndInvalidArgsAsync()
         {
             using var source = TestUtil.Timeout();
             var stdout = new StringWriter();
             var stderr = new StringWriter();
-            Assert.AreEqual(0, await Program.RunAsync(new[] { "--help" }, stdout, stderr, source.Token));
-            StringAssert.Contains(stdout.ToString(), "--http-port");
+            await Assert.That(await Program.RunAsync(new[] { "--help" }, stdout, stderr, source.Token))
+                .IsEqualTo(0);
+            await Assert.That(stdout.ToString()).Contains("--http-port");
             stdout = new StringWriter();
-            Assert.AreEqual(0, await Program.RunAsync(new[] { "--version" }, stdout, stderr, source.Token));
-            Assert.AreEqual(new PipingServerOptions().Version, stdout.ToString().Trim());
-            Assert.AreEqual(2, await Program.RunAsync(new[] { "--nope" }, stdout, stderr, source.Token));
-            StringAssert.Contains(stderr.ToString(), "Unknown option");
+            await Assert.That(await Program.RunAsync(new[] { "--version" }, stdout, stderr, source.Token))
+                .IsEqualTo(0);
+            await Assert.That(stdout.ToString().Trim()).IsEqualTo(new PipingServerOptions().Version);
+            await Assert.That(await Program.RunAsync(new[] { "--nope" }, stdout, stderr, source.Token))
+                .IsEqualTo(2);
+            await Assert.That(stderr.ToString()).Contains("Unknown option");
         }
 
-        [TestMethod]
+        // Console.Out is process-global, so this test must not run in
+        // parallel with any other test; capturing it is the only way to
+        // cover Program.Main's Console.Out wiring.
+        [Test]
+        [NotInParallel]
         public async Task MainHelpAsync()
         {
             var original = Console.Out;
             var stdout = new StringWriter();
             try
             {
+#pragma warning disable TUnit0055 // Deliberate Console.Out capture, see above.
                 Console.SetOut(stdout);
-                Assert.AreEqual(0, await Program.Main(new[] { "--help" }));
+#pragma warning restore TUnit0055
+                await Assert.That(await Program.Main(new[] { "--help" })).IsEqualTo(0);
             }
             finally
             {
+#pragma warning disable TUnit0055 // Restore the original Console.Out.
                 Console.SetOut(original);
+#pragma warning restore TUnit0055
             }
-            StringAssert.Contains(stdout.ToString(), "--http-port");
+            await Assert.That(stdout.ToString()).Contains("--http-port");
         }
 
-        [TestMethod]
+        [Test]
         public async Task HttpsCertificateFailureAsync()
         {
             using var source = TestUtil.Timeout();
@@ -198,12 +214,12 @@ namespace PipingServer.AspNetCore.Tests
                     "--key-path", "/nonexistent/key.pem", "--crt-path", "/nonexistent/crt.pem",
                 },
                 new StringWriter(), stderr, source.Token);
-            Assert.AreEqual(2, exit);
-            StringAssert.Contains(stderr.ToString(), "Failed to load the HTTPS certificate");
+            await Assert.That(exit).IsEqualTo(2);
+            await Assert.That(stderr.ToString()).Contains("Failed to load the HTTPS certificate");
         }
 
-        [TestMethod]
-        public void LoadCertificateWithChainAndWindowsReload()
+        [Test]
+        public async Task LoadCertificateWithChainAndWindowsReload()
         {
             var directory = Directory.CreateDirectory(
                 Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
@@ -215,9 +231,9 @@ namespace PipingServer.AspNetCore.Tests
                     var (loaded, chain) = Program.LoadCertificate(crt, key, isWindows: false);
                     using (loaded)
                     {
-                        Assert.AreEqual(cert.Thumbprint, loaded.Thumbprint);
-                        Assert.IsNull(chain);
-                        Assert.IsTrue(loaded.HasPrivateKey);
+                        await Assert.That(loaded.Thumbprint).IsEqualTo(cert.Thumbprint);
+                        await Assert.That(chain).IsNull();
+                        await Assert.That(loaded.HasPrivateKey).IsTrue();
                     }
                     // Fullchain: leaf plus an intermediate copy.
                     File.AppendAllText(crt, "\n" + cert.ExportCertificatePem());
@@ -226,13 +242,13 @@ namespace PipingServer.AspNetCore.Tests
                     {
                         // The appended copy has the same thumbprint as the
                         // leaf, so it is not treated as an intermediate.
-                        Assert.IsNull(chain2);
+                        await Assert.That(chain2).IsNull();
                     }
                     var (reloaded, _) = Program.LoadCertificate(crt, key, isWindows: true);
                     using (reloaded)
                     {
-                        Assert.AreEqual(cert.Thumbprint, reloaded.Thumbprint);
-                        Assert.IsTrue(reloaded.HasPrivateKey);
+                        await Assert.That(reloaded.Thumbprint).IsEqualTo(cert.Thumbprint);
+                        await Assert.That(reloaded.HasPrivateKey).IsTrue();
                     }
                 }
             }
@@ -242,7 +258,7 @@ namespace PipingServer.AspNetCore.Tests
             }
         }
 
-        [TestMethod]
+        [Test]
         public async Task LoadCertificateWithDistinctIntermediateAsync()
         {
             var directory = Directory.CreateDirectory(
@@ -261,9 +277,9 @@ namespace PipingServer.AspNetCore.Tests
                     var (loaded, chain) = Program.LoadCertificate(crt, key, isWindows: false);
                     using (loaded)
                     {
-                        Assert.IsNotNull(chain);
-                        Assert.AreEqual(1, chain!.Count);
-                        Assert.AreEqual(intermediate.Thumbprint, chain[0].Thumbprint);
+                        await Assert.That(chain).IsNotNull();
+                        await Assert.That(chain!.Count).IsEqualTo(1);
+                        await Assert.That(chain[0].Thumbprint).IsEqualTo(intermediate.Thumbprint);
                     }
                 }
             }
@@ -294,25 +310,31 @@ namespace PipingServer.AspNetCore.Tests
             var app = await started.Task.WaitAsync(source.Token);
             var urls = app.Urls.ToArray();
             app.Lifetime.StopApplication();
-            Assert.AreEqual(0, await run.WaitAsync(source.Token));
+            await Assert.That(await run.WaitAsync(source.Token)).IsEqualTo(0);
             return urls;
         }
 
-        [TestMethod]
+        // FreePort() releases the port before the server binds it, so
+        // another test binding an ephemeral port could claim it in
+        // between; run without any parallel tests.
+        [Test]
+        [NotInParallel]
         public async Task StartsWithHostVariantsAsync()
         {
             var any = await StartAndStopAsync(new[] { "--http-port", "0" });
-            Assert.IsTrue(any.Any(u => u.StartsWith("http://", StringComparison.Ordinal)), string.Join(',', any));
+            await Assert.That(any.Any(u => u.StartsWith("http://", StringComparison.Ordinal)))
+                .IsTrue().Because(string.Join(',', any));
             // Kestrel does not support dynamic ports with ListenLocalhost.
             var localhost = await StartAndStopAsync(
                 new[] { "--host", "localhost", "--http-port", FreePort().ToString() });
-            Assert.IsTrue(localhost.Count >= 1);
+            await Assert.That(localhost.Count >= 1).IsTrue();
             var loopback = await StartAndStopAsync(
                 new[] { "--host", "127.0.0.1", "--http-port", "0" });
-            Assert.IsTrue(loopback.Any(u => u.Contains("127.0.0.1")), string.Join(',', loopback));
+            await Assert.That(loopback.Any(u => u.Contains("127.0.0.1")))
+                .IsTrue().Because(string.Join(',', loopback));
         }
 
-        [TestMethod]
+        [Test]
         public async Task StartFailureReturnsErrorAsync()
         {
             using var source = TestUtil.Timeout();
@@ -321,11 +343,11 @@ namespace PipingServer.AspNetCore.Tests
             var exit = await Program.RunAsync(
                 new[] { "--host", "localhost", "--http-port", "0" },
                 new StringWriter(), stderr, source.Token);
-            Assert.AreEqual(2, exit);
-            StringAssert.Contains(stderr.ToString(), "Failed to start the server");
+            await Assert.That(exit).IsEqualTo(2);
+            await Assert.That(stderr.ToString()).Contains("Failed to start the server");
         }
 
-        [TestMethod]
+        [Test]
         public async Task StopAppTimeoutIsSwallowedAsync()
         {
             using var source = TestUtil.Timeout();
@@ -342,10 +364,10 @@ namespace PipingServer.AspNetCore.Tests
             await Program.StopAsync(
                 _ => throw new OperationCanceledException(), TimeSpan.FromSeconds(1));
             captured!.Lifetime.StopApplication();
-            Assert.AreEqual(0, await run.WaitAsync(source.Token));
+            await Assert.That(await run.WaitAsync(source.Token)).IsEqualTo(0);
         }
 
-        [TestMethod]
+        [Test]
         public async Task CallerCancellationStopsServerAsync()
         {
             using var source = TestUtil.Timeout();
@@ -358,10 +380,14 @@ namespace PipingServer.AspNetCore.Tests
                 _ => started.TrySetResult());
             await started.Task.WaitAsync(source.Token);
             stop.Cancel();
-            Assert.AreEqual(0, await run.WaitAsync(source.Token));
+            await Assert.That(await run.WaitAsync(source.Token)).IsEqualTo(0);
         }
 
-        [TestMethod]
+        // FreePort() releases the port before the server binds it, so
+        // another test binding an ephemeral port could claim it in
+        // between; run without any parallel tests.
+        [Test]
+        [NotInParallel]
         public async Task StartsWithHttpsVariantsAsync()
         {
             var directory = Directory.CreateDirectory(
@@ -376,15 +402,16 @@ namespace PipingServer.AspNetCore.Tests
                     "--key-path", key, "--crt-path", crt,
                 }.Concat(extra).ToArray();
                 var any = await StartAndStopAsync(HttpsArgs());
-                Assert.IsTrue(any.Any(u => u.StartsWith("https://", StringComparison.Ordinal)),
-                    string.Join(',', any));
+                await Assert.That(any.Any(u => u.StartsWith("https://", StringComparison.Ordinal)))
+                    .IsTrue().Because(string.Join(',', any));
                 var localhost = await StartAndStopAsync(HttpsArgs(
                     "--host", "localhost", "--http-port", FreePort().ToString(),
                     "--https-port", FreePort().ToString()));
-                Assert.IsTrue(localhost.Any(u => u.StartsWith("https://", StringComparison.Ordinal)));
+                await Assert.That(localhost.Any(u => u.StartsWith("https://", StringComparison.Ordinal)))
+                    .IsTrue();
                 var loopback = await StartAndStopAsync(HttpsArgs("--host", "127.0.0.1"));
-                Assert.IsTrue(loopback.Any(u => u.StartsWith("https://127.0.0.1", StringComparison.Ordinal)),
-                    string.Join(',', loopback));
+                await Assert.That(loopback.Any(u => u.StartsWith("https://127.0.0.1", StringComparison.Ordinal)))
+                    .IsTrue().Because(string.Join(',', loopback));
             }
             finally
             {

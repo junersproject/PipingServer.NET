@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Release workflow: creating the GitHub Release is now a separate job
+  from package publishing, retried with backoff, and can be re-run on
+  its own (failed-job re-run, or `workflow_dispatch` with
+  `release_only=true`) without staging the NuGet packages again. This
+  addresses the v1.0.0 run, where the release asset upload failed with
+  HTTP 404 after staging had already succeeded and the release had to
+  be created by hand.
+
 ## [1.0.0] - 2026-12-24
 
 First stable release of PipingServer.NET, a .NET port of

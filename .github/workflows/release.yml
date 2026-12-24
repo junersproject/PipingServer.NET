@@ -10,6 +10,19 @@ on:
         description: Existing git tag to publish
         required: true
         type: string
+      release_only:
+        description: >-
+          Recovery only: skip NuGet staging / storage records / GitHub
+          Packages and only (re)create the GitHub Release from assets
+          rebuilt from the tag. Use only when the packages for this tag
+          were already staged by an earlier run; this does not verify
+          staging, so that check is the operator's responsibility.
+          Prefer re-running the failed jobs of the original run first
+          (same artifacts as staged); this rebuilds from the tag, so
+          the assets may not be byte-identical to the staged packages.
+        required: false
+        type: boolean
+        default: false
 
 # One release run per tag at a time; never cancel a run that may already
 # have staged packages.
@@ -341,15 +354,24 @@ jobs:
           path: artifacts/executables/*
           if-no-files-found: error
 
+  # Package publishing is its own job, separate from creating the
+  # GitHub Release below: if release creation fails (as it did for
+  # v1.0.0, where the asset upload returned HTTP 404 after staging had
+  # already succeeded), re-running the failed jobs -- or dispatching
+  # with release_only -- must not stage the packages a second time.
   publish:
-    name: publish-packages-and-release
+    name: publish-packages
     needs: [build, build-aot]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.release_only != true }}
     runs-on: ubuntu-latest
     # Must match the Environment in the nuget.org Trusted Publishing
     # policy for this repository (workflow file release.yml).
     environment: release
+    # No contents: write here any more: creating the GitHub Release
+    # moved to the github-release job below, and the storage-record
+    # API only needs artifact-metadata: write.
     permissions:
-      contents: write
+      contents: read
       packages: write
       id-token: write
       artifact-metadata: write
@@ -586,6 +608,102 @@ jobs:
               --skip-duplicate
           done
 
+  # Creating the GitHub Release is deliberately a separate job from
+  # package publishing above. For v1.0.0 the asset upload failed with
+  # HTTP 404 from uploads.github.com (run 51553704941, attempt 3)
+  # after the release object had been created, even though the same
+  # step with the same 12 assets had succeeded for v1.0.0-alpha.3/.4
+  # and recreating the release by hand minutes later worked; that
+  # points at a transient uploads-endpoint failure rather than the
+  # tag, asset names or permissions. Keeping this job separate (and
+  # retrying inside it, below) means such a failure can be recovered
+  # by re-running just this job, or by dispatching with
+  # release_only=true, without staging the packages again. This job
+  # never checks out or runs repository code and needs no publishing
+  # credentials, only contents: write for the release itself.
+  github-release:
+    name: create-github-release
+    needs: [build, build-aot, publish]
+    # Run after a successful publish, or -- recovery path -- when
+    # publish was skipped on purpose via release_only. A failed or
+    # cancelled publish must not produce a release.
+    if: >-
+      ${{ !cancelled()
+        && needs.build.result == 'success'
+        && needs.build-aot.result == 'success'
+        && (needs.publish.result == 'success'
+          || (github.event_name == 'workflow_dispatch'
+            && inputs.release_only == true
+            && needs.publish.result == 'skipped')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.build.outputs.tag }}
+      PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: nuget-packages
+          path: artifacts/nuget
+
+      - name: Download RID packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nupkg-*
+          path: artifacts/nuget
+          merge-multiple: true
+
+      - name: Download standalone executables
+        uses: actions/download-artifact@v8
+        with:
+          pattern: executable-*
+          path: artifacts/executables
+          merge-multiple: true
+
+      # The publish job verifies the full package set before staging,
+      # but it is skipped on the release_only recovery path, so verify
+      # the exact asset set here as well before uploading anything.
+      # (Package contents were already verified in the build jobs.)
+      - name: Verify asset set
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l artifacts/nuget artifacts/executables
+          for expected in \
+            "artifacts/nuget/PipingServer.AspNetCore.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/nuget/PipingServer.AspNetCore.${PACKAGE_VERSION}.snupkg" \
+            "artifacts/nuget/dotnet-piping-server.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/nuget/dotnet-piping-server.win-x64.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/nuget/dotnet-piping-server.linux-x64.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/nuget/dotnet-piping-server.osx-x64.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/nuget/dotnet-piping-server.osx-arm64.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/nuget/dotnet-piping-server.any.${PACKAGE_VERSION}.nupkg" \
+            "artifacts/executables/piping-server-${RELEASE_TAG}-win-x64.exe" \
+            "artifacts/executables/piping-server-${RELEASE_TAG}-linux-x64" \
+            "artifacts/executables/piping-server-${RELEASE_TAG}-osx-x64" \
+            "artifacts/executables/piping-server-${RELEASE_TAG}-osx-arm64"; do
+            if [ ! -s "$expected" ]; then
+              echo "::error::Expected asset $expected is missing or empty"
+              exit 1
+            fi
+          done
+          count=$(find artifacts/nuget artifacts/executables -type f | wc -l)
+          if [ "$count" -ne 12 ]; then
+            echo "::error::Expected exactly 12 asset files, found $count"
+            exit 1
+          fi
+
+      # Idempotent and retried: each attempt re-checks whether the
+      # release already exists, uploads with --clobber if it does and
+      # creates it if it does not, so a transient upload failure
+      # (HTTP 404 from uploads.github.com, as for v1.0.0) is retried
+      # with backoff instead of failing the run after the packages
+      # were already staged. `gh release create` removes the draft it
+      # created when an upload fails, so the next attempt simply
+      # creates it again; if a draft is left behind some other way it
+      # is published here once its assets are in place.
       - name: Create GitHub Release and Upload Assets
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -595,19 +713,70 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           assets=(artifacts/nuget/*.nupkg artifacts/nuget/*.snupkg artifacts/executables/*)
+          if [ "${#assets[@]}" -ne 12 ]; then
+            echo "::error::Expected exactly 12 assets, found ${#assets[@]}"
+            exit 1
+          fi
           extra_args=()
           if [[ "$RELEASE_TAG" == *-* ]]; then
             extra_args+=(--prerelease)
           fi
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            if [ ${#assets[@]} -gt 0 ]; then
-              gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+          create_or_update_release() {
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber || return 1
+            else
+              gh release create "$RELEASE_TAG" \
+                "${assets[@]}" \
+                --verify-tag \
+                --title "$RELEASE_TAG" \
+                --generate-notes \
+                "${extra_args[@]}" || return 1
             fi
-          else
-            gh release create "$RELEASE_TAG" \
-              "${assets[@]}" \
-              --verify-tag \
-              --title "$RELEASE_TAG" \
-              --generate-notes \
-              "${extra_args[@]}"
-          fi
+            # A release left as a draft (e.g. publishing failed after
+            # the uploads) is not a finished release; publish it.
+            local is_draft
+            is_draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft) || return 1
+            if [ "$is_draft" = "true" ]; then
+              gh release edit "$RELEASE_TAG" --draft=false || return 1
+            fi
+            # Do not trust the exit code alone: confirm the published
+            # release carries exactly the expected assets (name and
+            # size, so a truncated upload is caught too). This is
+            # inside the retry loop so a transient API error or a
+            # lagging asset list is retried (re-uploading with
+            # --clobber) instead of failing the step. Extra assets
+            # someone added by hand fail this check on purpose: they
+            # are surfaced, not silently deleted.
+            local actual_assets
+            actual_assets=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[] | "\(.name) \(.size)"' | sort) || return 1
+            if [ "$expected_assets" != "$actual_assets" ]; then
+              echo "Release asset mismatch for $RELEASE_TAG"
+              echo "Expected (name size):"
+              echo "$expected_assets"
+              echo "Actual (name size):"
+              echo "$actual_assets"
+              return 1
+            fi
+          }
+          expected_assets=$(
+            for asset in "${assets[@]}"; do
+              echo "$(basename -- "$asset") $(stat -c %s -- "$asset")"
+            done | sort
+          )
+          max_attempts=5
+          delay=15
+          attempt=1
+          while true; do
+            if create_or_update_release; then
+              break
+            fi
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "::error::Creating/updating the GitHub Release for $RELEASE_TAG failed after $max_attempts attempts"
+              exit 1
+            fi
+            echo "::warning::Release attempt $attempt failed; retrying in ${delay}s"
+            sleep "$delay"
+            delay=$((delay * 2))
+            attempt=$((attempt + 1))
+          done
+          echo "GitHub Release $RELEASE_TAG has all 12 expected assets"

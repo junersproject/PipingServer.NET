@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
@@ -157,6 +158,39 @@ namespace PipingServer.AspNetCore.Tests
             File.WriteAllText(crt, cert.ExportCertificatePem());
             File.WriteAllText(key, rsa.ExportPkcs8PrivateKeyPem());
             return (crt, key, cert);
+        }
+
+        // appsettings.json in the cwd is still read once at startup,
+        // but it must not be watched for changes: the reload watcher
+        // recursively scans the content root (the cwd) and delays
+        // startup from huge directories. Changing the cwd is process
+        // wide, so this test must not run in parallel.
+        [Test]
+        [NotInParallel]
+        public async Task BuilderReadsAppSettingsWithoutReloadWatchingAsync()
+        {
+            var directory = Directory.CreateDirectory(
+                Path.Combine(Path.GetTempPath(), Path.GetRandomFileName()));
+            var original = Directory.GetCurrentDirectory();
+            try
+            {
+                await File.WriteAllTextAsync(
+                    Path.Combine(directory.FullName, "appsettings.json"),
+                    "{\"PipingTestKey\":\"from-appsettings\"}");
+                Directory.SetCurrentDirectory(directory.FullName);
+                var builder = Program.CreateBuilder();
+                await Assert.That(builder.Configuration["PipingTestKey"])
+                    .IsEqualTo("from-appsettings");
+                var jsonSources = builder.Configuration.Sources
+                    .OfType<JsonConfigurationSource>().ToList();
+                await Assert.That(jsonSources.Count).IsGreaterThan(0);
+                await Assert.That(jsonSources.All(source => !source.ReloadOnChange)).IsTrue();
+            }
+            finally
+            {
+                Directory.SetCurrentDirectory(original);
+                directory.Delete(recursive: true);
+            }
         }
 
         [Test]

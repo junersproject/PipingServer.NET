@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `dotnet-piping-server` no longer watches `appsettings.json` for
+  changes. Launching it from a huge directory could delay startup by
+  seconds while the config reload watcher scanned the directory
+  tree. The file is still read once at startup; only the watching
+  is off.
 - Release workflow: creating the GitHub Release is now a separate job
   from package publishing, retried with backoff, and can be re-run on
   its own (failed-job re-run, or `workflow_dispatch` with

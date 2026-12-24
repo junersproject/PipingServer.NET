@@ -58,10 +58,7 @@ namespace PipingServer.Tool
                 }
             }
 
-            var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
-            {
-                Args = Array.Empty<string>(),
-            });
+            var builder = CreateBuilder();
             builder.WebHost.ConfigureKestrel(kestrel =>
             {
                 // Bodies are streamed through without storage, so there is
@@ -130,6 +127,17 @@ namespace PipingServer.Tool
             }
             return 0;
         }
+
+        // Disable config reload watching: the default content root
+        // is the cwd, and the appsettings.json reload watcher
+        // recursively scans it, which delays startup by seconds when
+        // the tool is launched from a huge directory. The file is
+        // still read once at startup; only the watching is off.
+        internal static WebApplicationBuilder CreateBuilder()
+            => WebApplication.CreateSlimBuilder(new WebApplicationOptions
+            {
+                Args = new[] { "--hostBuilder:reloadConfigOnChange=false" },
+            });
 
         internal static Task StopAppAsync(WebApplication app, TimeSpan timeout)
             => StopAsync(app.StopAsync, timeout);

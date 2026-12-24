@@ -230,11 +230,14 @@ namespace PipingServer.AspNetCore.Internal
                     ? new Task[] { task, aborted.Task }
                     : new Task[] { task, aborted.Task, timeout };
                 var completed = await Task.WhenAny(candidates).ConfigureAwait(false);
+                // Abort/timeout win over a simultaneously completed task:
+                // the client is gone either way, and callers handle the
+                // establishment race via Unregister* returning the pipe.
+                if (aborted.Task.IsCompleted)
+                    return (WaitOutcome.Aborted, default);
                 if (completed == task)
                     return (WaitOutcome.Completed, await task.ConfigureAwait(false));
-                return (timeout is not null && completed == timeout
-                    ? WaitOutcome.TimedOut
-                    : WaitOutcome.Aborted, default);
+                return (WaitOutcome.TimedOut, default);
             }
             finally
             {
@@ -302,8 +305,7 @@ namespace PipingServer.AspNetCore.Internal
             }
             catch (Exception) when (slot.Established.Task.IsCompletedSuccessfully)
             {
-                await TransferAsync(await slot.Established.Task.ConfigureAwait(false))
-                    .ConfigureAwait(false);
+                await TransferAfterUnexpectedExceptionAsync(slot).ConfigureAwait(false);
             }
             finally
             {
@@ -315,6 +317,13 @@ namespace PipingServer.AspNetCore.Internal
                 await monitor.ConfigureAwait(false);
             }
         }
+
+        // Defensive: an unexpected exception after establishment must
+        // still run transfer cleanup instead of leaking the path and
+        // hanging receivers.
+        async Task TransferAfterUnexpectedExceptionAsync(SenderSlot slot)
+            => await TransferAsync(await slot.Established.Task.ConfigureAwait(false))
+                .ConfigureAwait(false);
 
         async Task HandleReceiverAsync(HttpContext context, string prefix, string path)
         {
@@ -372,23 +381,9 @@ namespace PipingServer.AspNetCore.Internal
                 }
                 if (pipe is null)
                 {
-                    var (outcome, established) = await WaitAsync(
-                        slot.Established.Task, context, applyWaitingTimeout: true).ConfigureAwait(false);
-                    if (outcome != WaitOutcome.Completed)
-                    {
-                        pipe = store.UnregisterReceiver(key, slot);
-                        if (pipe is null)
-                        {
-                            if (outcome == WaitOutcome.TimedOut)
-                                await WriteErrorAsync(context, 400,
-                                    "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
-                            return;
-                        }
-                    }
-                    else
-                    {
-                        pipe = established;
-                    }
+                    pipe = await WaitForPipeAsync(context, key, slot).ConfigureAwait(false);
+                    if (pipe is null)
+                        return;
                 }
                 // From here the sender handler drives this response. Stay
                 // until the transfer completes so Kestrel cannot recycle
@@ -421,18 +416,38 @@ namespace PipingServer.AspNetCore.Internal
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
-                if (store.UnregisterReceiver(key, slot) is { } raced && pipe is null)
-                {
-                    slot.Ready.TrySetResult(false);
-                    await raced.Receivers
-                        .First(r => ReferenceEquals(r, slot)).Completion.Task.ConfigureAwait(false);
-                }
+                await HandleReceiverCancellationAsync(key, slot, pipe).ConfigureAwait(false);
             }
             finally
             {
                 slot.Ready.TrySetResult(false);
                 monitorCts.Cancel();
                 await monitor.ConfigureAwait(false);
+            }
+        }
+
+        internal async Task<EstablishedPipe?> WaitForPipeAsync(
+            HttpContext context, string key, ReceiverSlot slot)
+        {
+            var (outcome, established) = await WaitAsync(
+                slot.Established.Task, context, applyWaitingTimeout: true).ConfigureAwait(false);
+            if (outcome == WaitOutcome.Completed)
+                return established;
+            var pipe = store.UnregisterReceiver(key, slot);
+            if (pipe is null && outcome == WaitOutcome.TimedOut)
+                await WriteErrorAsync(context, 400,
+                    "[ERROR] Waiting for a sender timed out.\n").ConfigureAwait(false);
+            return pipe;
+        }
+
+        internal async Task HandleReceiverCancellationAsync(
+            string key, ReceiverSlot slot, EstablishedPipe? pipe)
+        {
+            if (store.UnregisterReceiver(key, slot) is { } raced && pipe is null)
+            {
+                slot.Ready.TrySetResult(false);
+                await raced.Receivers
+                    .First(r => ReferenceEquals(r, slot)).Completion.Task.ConfigureAwait(false);
             }
         }
 
@@ -713,13 +728,13 @@ namespace PipingServer.AspNetCore.Internal
             }
         }
 
-        sealed record PreparedBody(
+        internal sealed record PreparedBody(
             PipeReader? Reader,
             ReceiverHeaders? Headers,
             IDisposable? Disposable,
             string? Error);
 
-        async Task<PreparedBody> PrepareBodyAsync(HttpContext senderContext, CancellationToken cancellationToken)
+        internal async Task<PreparedBody> PrepareBodyAsync(HttpContext senderContext, CancellationToken cancellationToken)
         {
             var request = senderContext.Request;
             var xPiping = request.Headers["X-Piping"];
@@ -800,7 +815,7 @@ namespace PipingServer.AspNetCore.Internal
         // Upstream rewrites text/html to text/plain so transferred HTML is
         // not rendered in the receiver's browser. Every value/segment is
         // inspected so a duplicated text/html cannot slip past.
-        static StringValues? RewriteContentType(StringValues value)
+        internal static StringValues? RewriteContentType(StringValues value)
         {
             if (value.Count == 0)
                 return null;
@@ -824,7 +839,7 @@ namespace PipingServer.AspNetCore.Internal
         // non-ASCII (e.g. a Japanese filename), which Kestrel rejects in
         // response headers. Percent-encode non-ASCII/control bytes so the
         // header stays valid; ASCII values pass through unchanged.
-        static StringValues? SanitizePartHeader(StringValues? value)
+        internal static StringValues? SanitizePartHeader(StringValues? value)
         {
             if (value is null)
                 return null;
@@ -855,7 +870,7 @@ namespace PipingServer.AspNetCore.Internal
             => MediaTypeHeaderValue.TryParse(contentType, out var mediaType) &&
                mediaType.MediaType.Equals("multipart/form-data", StringComparison.OrdinalIgnoreCase);
 
-        static string[] SplitOutsideQuotes(string value)
+        internal static string[] SplitOutsideQuotes(string value)
         {
             var segments = new List<string>();
             var inQuotes = false;

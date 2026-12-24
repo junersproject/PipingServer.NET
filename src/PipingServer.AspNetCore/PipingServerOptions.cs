@@ -24,9 +24,11 @@ namespace PipingServer.AspNetCore
         public TimeSpan? WaitingTimeout { get; set; }
 
         static string DefaultVersion()
+            => DefaultVersion(typeof(PipingServerOptions).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+
+        internal static string DefaultVersion(string? informational)
         {
-            var informational = typeof(PipingServerOptions).Assembly
-                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             if (string.IsNullOrEmpty(informational))
                 return "1.0.0-alpha.2";
             var plus = informational.IndexOf('+');

@@ -121,6 +121,8 @@ namespace PipingServer.AspNetCore.Tests
                 Assert.AreEqual("Access-Control-Allow-Headers",
                     response.Headers.GetValues("Access-Control-Expose-Headers").Single());
                 Assert.AreEqual("86400", response.Headers.GetValues("Access-Control-Max-Age").Single());
+                Assert.AreEqual("Access-Control-Request-Private-Network",
+                    response.Headers.GetValues("Vary").Single());
                 Assert.AreEqual(0L, response.Content.Headers.ContentLength);
             }
         }

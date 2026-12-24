@@ -43,7 +43,7 @@ namespace PipingServer.AspNetCore
             return group;
         }
 
-        static string NormalizePattern(string? pattern)
+        internal static string NormalizePattern(string? pattern)
         {
             if (string.IsNullOrEmpty(pattern) || pattern == "/")
                 return string.Empty;

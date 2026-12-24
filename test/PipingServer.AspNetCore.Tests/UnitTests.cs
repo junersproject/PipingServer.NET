@@ -61,6 +61,19 @@ namespace PipingServer.AspNetCore.Tests
         }
 
         [TestMethod]
+        public void ReceiverLimitIsRejected()
+        {
+            var store = new RendezvousStore();
+            Assert.IsNull(store.RegisterReceiver("/path", "/path", 1, Context()).Error);
+            StringAssert.Contains(
+                store.RegisterReceiver("/path", "/path", 1, Context()).Error ?? string.Empty,
+                "reached limits");
+            StringAssert.Contains(
+                store.RegisterSender("/path", "/path", 2, Context()).Error ?? string.Empty,
+                "should be 1 but 2");
+        }
+
+        [TestMethod]
         public void UnregisterFreesPath()
         {
             var store = new RendezvousStore();
@@ -220,13 +233,19 @@ namespace PipingServer.AspNetCore.Tests
         [TestMethod]
         public void RejectsInvalidOptions()
         {
-            Assert.IsFalse(CliParser.TryParse(new[] { "--unknown" }, out _, out _));
-            Assert.IsFalse(CliParser.TryParse(new[] { "--http-port", "abc" }, out _, out _));
-            Assert.IsFalse(CliParser.TryParse(new[] { "--http-port", "70000" }, out _, out _));
-            Assert.IsFalse(CliParser.TryParse(new[] { "--host", "not-an-ip" }, out _, out _));
-            Assert.IsFalse(CliParser.TryParse(new[] { "--enable-https" }, out _, out _));
-            Assert.IsFalse(CliParser.TryParse(
-                new[] { "--enable-https", "--https-port", "8443" }, out _, out _));
+            foreach (var (args, expected) in new[]
+            {
+                (new[] { "--unknown" }, "Unknown option: --unknown"),
+                (new[] { "--http-port", "abc" }, "--http-port requires a port number"),
+                (new[] { "--http-port", "70000" }, "--http-port requires a port number"),
+                (new[] { "--host", "not-an-ip" }, "--host requires a bind address"),
+                (new[] { "--enable-https" }, "--https-port is required"),
+                (new[] { "--enable-https", "--https-port", "8443" }, "--key-path is required"),
+            })
+            {
+                Assert.IsFalse(CliParser.TryParse(args, out _, out var error), string.Join(' ', args));
+                StringAssert.Contains(error ?? string.Empty, expected, string.Join(' ', args));
+            }
         }
     }
 }

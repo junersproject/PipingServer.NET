@@ -503,10 +503,15 @@ namespace PipingServer.AspNetCore.Internal
                 response.ContentLength = contentLength;
             if (headers.ContentDisposition is { } contentDisposition)
                 response.Headers[HeaderNames.ContentDisposition] = contentDisposition;
-            response.Headers["X-Piping"] = headers.XPiping.Count > 0 ? headers.XPiping : new StringValues(string.Empty);
-            response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
+            // Upstream passes an empty array when the sender sent no
+            // X-Piping, which Node omits from the response entirely.
+            // Only set the header when the sender actually sent it.
             if (headers.XPiping.Count > 0)
+            {
+                response.Headers["X-Piping"] = headers.XPiping;
                 response.Headers[HeaderNames.AccessControlExposeHeaders] = "X-Piping";
+            }
+            response.Headers[HeaderNames.AccessControlAllowOrigin] = "*";
             response.Headers["X-Robots-Tag"] = "none";
             try
             {

@@ -28,7 +28,7 @@ namespace PipingServer.AspNetCore
             var informational = typeof(PipingServerOptions).Assembly
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             if (string.IsNullOrEmpty(informational))
-                return "1.0.0-alpha.1";
+                return "1.0.0-alpha.2";
             var plus = informational.IndexOf('+');
             return plus >= 0 ? informational.Substring(0, plus) : informational;
         }

@@ -17,6 +17,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -179,12 +180,21 @@ namespace PipingServer.AspNetCore.Tests
                     "{\"PipingTestKey\":\"from-appsettings\"}");
                 Directory.SetCurrentDirectory(directory.FullName);
                 var builder = Program.CreateBuilder();
-                await Assert.That(builder.Configuration["PipingTestKey"])
-                    .IsEqualTo("from-appsettings");
-                var jsonSources = builder.Configuration.Sources
-                    .OfType<JsonConfigurationSource>().ToList();
-                await Assert.That(jsonSources.Count).IsGreaterThan(0);
-                await Assert.That(jsonSources.All(source => !source.ReloadOnChange)).IsTrue();
+                try
+                {
+                    await Assert.That(builder.Configuration["PipingTestKey"])
+                        .IsEqualTo("from-appsettings");
+                    var jsonSources = builder.Configuration.Sources
+                        .OfType<JsonConfigurationSource>().ToList();
+                    await Assert.That(jsonSources.Count).IsGreaterThan(0);
+                    var fileSources = builder.Configuration.Sources
+                        .OfType<FileConfigurationSource>().ToList();
+                    await Assert.That(fileSources.All(source => !source.ReloadOnChange)).IsTrue();
+                }
+                finally
+                {
+                    ((IDisposable)builder.Configuration).Dispose();
+                }
             }
             finally
             {

@@ -16,10 +16,9 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_NOLOGO: true
 
-# NOTE: Publishing (NuGet / GitHub Packages) is intentionally not part of
-# this workflow. Package IDs, owner and the publish method (trusted
-# publishing etc.) are still to be decided; the old publish jobs were
-# removed instead of being carried over half-modernized.
+# NOTE: Publishing is not part of this workflow. Packages are packed and
+# uploaded as artifacts only; releases go through release.yml (tag push
+# stages to nuget.org via Trusted Publishing, then a human promotes).
 
 jobs:
   build:
@@ -40,13 +39,23 @@ jobs:
       - name: Build
         run: dotnet build -c Release --no-restore
       - name: Test
-        # External tests talk to live piping servers and are excluded.
-        run: dotnet test -c Release --no-build --filter "TestCategory!=External"
+        run: dotnet test -c Release --no-build
+      - name: Tool smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          dotnet src/dotnet-piping-server/bin/Release/net10.0/dotnet-piping-server.dll --version
+          dotnet src/dotnet-piping-server/bin/Release/net10.0/dotnet-piping-server.dll --help
       - name: Pack
         if: matrix.os == 'ubuntu-latest'
         # run_number (per-repository sequence), not run_id: run_id exceeds
         # Int32.MaxValue and NuGet rejects it as a version component.
-        run: dotnet pack -c Release --no-restore --include-symbols -p:PackageVersion=0.0.${{ github.run_number }}-alpha --output artifacts/nupkg
+        run: dotnet pack -c Release --no-restore -p:Version=1.0.0-alpha.${{ github.run_number }} --output artifacts/nupkg
+      - name: Tool package install smoke test
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          dotnet tool install --tool-path artifacts/tools --add-source artifacts/nupkg dotnet-piping-server --version 1.0.0-alpha.${{ github.run_number }}
+          artifacts/tools/piping-server --version
+          artifacts/tools/piping-server --help
       - name: Upload nupkg artifact
         if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v7

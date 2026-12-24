@@ -7,7 +7,7 @@
             "type": "process",
             "args": [
                 "build",
-                "${workspaceFolder}/app/PipingServer.App/PipingServer.App.csproj",
+                "${workspaceFolder}/src/dotnet-piping-server/dotnet-piping-server.csproj",
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary"
             ],
@@ -19,7 +19,7 @@
             "type": "process",
             "args": [
                 "publish",
-                "${workspaceFolder}/app/PipingServer.App/PipingServer.App.csproj",
+                "${workspaceFolder}/src/dotnet-piping-server/dotnet-piping-server.csproj",
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary"
             ],
@@ -32,7 +32,7 @@
             "args": [
                 "watch",
                 "run",
-                "${workspaceFolder}/app/PipingServer.App/PipingServer.App.csproj",
+                "${workspaceFolder}/src/dotnet-piping-server/dotnet-piping-server.csproj",
                 "/property:GenerateFullPaths=true",
                 "/consoleloggerparameters:NoSummary"
             ],

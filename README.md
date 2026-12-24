@@ -1,59 +1,124 @@
 # PipingServer.NET
 
-A .NET port of [piping-server](https://github.com/nwtgck/piping-server):
-streaming data transfer over pure HTTP/HTTPS. A sender `POST`/`PUT`s to a
-path, receivers `GET` the same path, and the server streams the body
-through without storing it. Whichever side connects first waits for the
-other.
+Streaming data transfer over pure HTTP/HTTPS: a .NET implementation of
+[piping-server](https://github.com/nwtgck/piping-server). A sender
+`POST`/`PUT`s to a path, receivers `GET` the same path, and the server
+streams the body through **without storing it** — whichever side connects
+first waits for the other, and once both are connected the data flows
+directly from the sender to the receivers. Infinite streams work, and the
+slowest receiver applies backpressure to the sender.
+
+```bash
+# Send
+echo 'hello, world' | curl -T - https://example.com/hello
+# Get
+curl https://example.com/hello
+```
+
+Paths can be anything (`/mypath`, `/mypath/123/`) and are case-sensitive.
+Use `?n=3` on both sides for three receivers. Sender headers
+`Content-Type`, `Content-Length`, `Content-Disposition` and `X-Piping`
+are forwarded to receivers; `multipart/form-data` uploads transfer their
+first part. Reserved paths: `/` (Web UI), `/noscript`, `/version`,
+`/help`, `/favicon.ico`, `/robots.txt`. The API follows upstream
+piping-server.
 
 This project started in 2019 as a way to study WCF by porting
 piping-server (see the
 [Qiita article](https://qiita.com/juner/items/35732712109a5cd27736)),
-moved to ASP.NET Core, and was then set aside. The API reference is
-upstream piping-server.
+moved to ASP.NET Core, was set aside, and has been rebuilt as the two
+pieces below.
 
-## Status
+## Self-host with the command
 
-This branch is a modernization baseline: the 2020 codebase brought back
-to a buildable, testable state on .NET 10 before a planned rebuild as a
-self-host command plus its library. The current package split
-(`PipingServer.Mvc.*` etc.) is not necessarily the final shape.
+```bash
+dnx dotnet-piping-server
+# or: dotnet tool install -g dotnet-piping-server && piping-server
+```
 
-## Build and test
+Then open <http://localhost:8080> or use `curl` against it. Options are
+compatible with upstream piping-server:
+
+```
+Options:
+  --help          Show help                                            [boolean]
+  --version       Show version number                                  [boolean]
+  --host          Bind address (e.g. 127.0.0.1, ::1)                    [string]
+  --http-port     Port of HTTP server                            [default: 8080]
+  --enable-https  Enable HTTPS                        [boolean] [default: false]
+  --https-port    Port of HTTPS server                                  [number]
+  --key-path      Private key path                                      [string]
+  --crt-path      Certification path                                    [string]
+```
+
+HTTPS runs in parallel with HTTP (no redirect), using a PEM certificate
+and key:
+
+```bash
+piping-server --enable-https --https-port 8443 \
+  --key-path key.pem --crt-path crt.pem
+```
+
+A `Dockerfile` is included (`docker build -t piping-server .` then
+`docker run -p 8080:8080 piping-server`).
+
+## Embed in an ASP.NET Core app
+
+```bash
+dotnet add package PipingServer.AspNetCore
+```
+
+```csharp
+var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddPipingServer(options =>
+{
+    // options.Version = "1.0.0";              // reported by /version
+    // options.WaitingTimeout = null;          // default: wait forever
+});
+var app = builder.Build();
+app.MapPipingServer();          // mount at the root
+// app.MapPipingServer("/piping"); // or under a prefix
+app.Run();
+```
+
+Notes for embedding:
+
+- Bodies are streamed through `Request.BodyReader` to each receiver's
+  `Response.BodyWriter`; nothing is buffered as a whole or written to
+  storage.
+- The host must allow arbitrarily large request bodies for unbounded
+  streams, e.g. Kestrel `MaxRequestBodySize = null` (and consider
+  `MinRequestBodyDataRate`/`MinResponseDataRate` for slow streams). The
+  self-host command already does this.
+- Authentication/authorization is up to the host: `MapPipingServer`
+  returns the route group, so `.RequireAuthorization()` and friends can
+  be applied to the whole mount.
+- There is no client package; plain `HttpClient` is enough:
+
+```csharp
+using var http = new HttpClient { BaseAddress = new Uri("https://example.com") };
+// Send (waits for a receiver)
+await http.PutAsync("/hello", new StringContent("hello, world"));
+// Get (waits for a sender)
+var text = await http.GetStringAsync("/hello");
+```
+
+## Development
 
 Requires the .NET 10 SDK.
 
 ```bash
 dotnet build -c Release
-dotnet test -c Release --filter "TestCategory!=External"
+dotnet test -c Release
+dotnet pack -c Release --include-symbols --output artifacts/nupkg
 ```
 
-Tests in the `External` category talk to live external piping servers
-and are excluded from the default run.
+Layout:
 
-## Run the sample app
-
-```bash
-dotnet run --project app/PipingServer.App
-```
-
-Then, for example:
-
-```bash
-# Send
-echo 'hello, world' | curl -T - http://localhost:5000/hello
-# Get
-curl http://localhost:5000/hello
-```
-
-## Layout
-
-- `src/PipingServer.Core.Abstract`, `src/PipingServer.Core` — pipe core
-- `src/PipingServer.Mvc*` — ASP.NET Core MVC integration (controllers,
-  binding, stream converters including multipart/form-data)
-- `src/PipingServer.Client` — HTTP client for a piping server
-- `app/PipingServer.App` — sample self-host app
-- `test/` — MSTest projects
+- `src/PipingServer.AspNetCore` — library (rendezvous, fan-out, endpoints)
+- `src/dotnet-piping-server` — self-host command (`piping-server`)
+- `test/PipingServer.AspNetCore.Tests` — specification, streaming
+  (real Kestrel) and unit tests
 
 ## License
 

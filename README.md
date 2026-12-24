@@ -36,6 +36,15 @@ dnx dotnet-piping-server
 # or: dotnet tool install -g dotnet-piping-server && piping-server
 ```
 
+On win-x64, linux-x64, osx-x64 and osx-arm64 this installs a Native
+AOT build (no .NET runtime needed to run it); other platforms get the
+portable build. Installing via `dnx` / `dotnet tool install` needs
+the .NET 10 SDK or later. Standalone executables for those platforms
+are also attached to each
+[GitHub Release](https://github.com/junersproject/PipingServer.NET/releases)
+(on Unix, `chmod +x` after downloading; the macOS binaries are not
+notarized, so Gatekeeper may need a manual allow).
+
 Then open <http://localhost:8080> or use `curl` against it. Options are
 compatible with upstream piping-server:
 
@@ -105,12 +114,24 @@ var text = await http.GetStringAsync("/hello");
 
 ## Development
 
-Requires the .NET 10 SDK.
+Requires the .NET 10 SDK. Packing a RID package additionally needs
+the Native AOT toolchain for that platform (Linux: `clang` +
+`zlib1g-dev`, Windows: Visual Studio C++ desktop workload, macOS:
+Xcode command line tools).
 
 ```bash
 dotnet build -c Release
 dotnet test -c Release
-dotnet pack -c Release --include-symbols --output artifacts/nupkg
+# Library package (+symbols):
+dotnet pack src/PipingServer.AspNetCore -c Release --output artifacts/nupkg
+# Tool packages: the top-level package is a RID pointer, so pack it
+# with the inner RID builds suppressed, plus one package per RID
+# (Native AOT; `any` is the portable build):
+dotnet pack src/dotnet-piping-server -c Release --output artifacts/nupkg \
+  -p:CreateRidSpecificToolPackages=false -p:IncludeSymbols=false
+dotnet pack src/dotnet-piping-server -r linux-x64 -c Release --output artifacts/nupkg
+dotnet pack src/dotnet-piping-server -r any -c Release --output artifacts/nupkg \
+  -p:PublishAot=false
 ```
 
 Layout:

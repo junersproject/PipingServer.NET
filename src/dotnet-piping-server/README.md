@@ -16,6 +16,15 @@ dnx dotnet-piping-server
 # or: dotnet tool install -g dotnet-piping-server && piping-server
 ```
 
+On win-x64, linux-x64, osx-x64 and osx-arm64 this installs a Native
+AOT build (no .NET runtime needed to run it); other platforms get the
+portable build. Installing via `dnx` / `dotnet tool install` needs
+the .NET 10 SDK or later. Standalone executables for those platforms
+are also attached to each
+[GitHub Release](https://github.com/junersproject/PipingServer.NET/releases)
+(on Unix, `chmod +x` after downloading; the macOS binaries are not
+notarized, so Gatekeeper may need a manual allow).
+
 Then open <http://localhost:8080> or use `curl` against it:
 
 ```bash

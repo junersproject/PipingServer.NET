@@ -93,13 +93,26 @@ jobs:
       - name: Test
         run: dotnet test --configuration Release --no-build --verbosity normal
 
+      # Library (+snupkg) and the tool's RID pointer package. The
+      # pointer carries no implementation, only
+      # tools/any/any/DotnetToolSettings.xml listing the RID packages
+      # in ToolPackageRuntimeIdentifiers, so `dotnet tool install` /
+      # `dnx` download the matching Native AOT package (or the portable
+      # `any` package on unlisted platforms). The RID packages come
+      # from the build-aot matrix below (each packed on its own OS), so
+      # the inner RID builds a RID-less pack would otherwise start for
+      # the host RID are suppressed. IncludeSymbols=false because a
+      # pointer package has no assemblies and its .snupkg would be
+      # empty (NU5017).
       - name: Pack
         run: |
           dotnet pack src/PipingServer.AspNetCore/PipingServer.AspNetCore.csproj -c Release -o artifacts/nuget --no-build "-p:Version=${PACKAGE_VERSION}" -p:ContinuousIntegrationBuild=true
-          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj -c Release -o artifacts/nuget --no-build "-p:Version=${PACKAGE_VERSION}" -p:ContinuousIntegrationBuild=true
+          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj -c Release -o artifacts/nuget --no-build "-p:Version=${PACKAGE_VERSION}" -p:ContinuousIntegrationBuild=true -p:CreateRidSpecificToolPackages=false -p:IncludeSymbols=false
 
-      # Fail before staging if the pack output is not exactly the two
-      # packages (plus the library's symbol package) at the tag version.
+      # Fail before staging if the pack output is not exactly the
+      # library package (plus its symbol package) and the tool pointer
+      # package at the tag version. The RID packages are verified in
+      # the publish job once all artifacts are collected.
       - name: Verify packages
         shell: bash
         run: |
@@ -119,6 +132,30 @@ jobs:
             echo "::error::Expected exactly 3 files in artifacts/nuget, found $count"
             exit 1
           fi
+          # The pointer shape is verified here, before the build-aot
+          # matrix runs, so an SDK change to the pack properties fails
+          # fast instead of after five RID packs.
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET, zipfile
+          version = os.environ["PACKAGE_VERSION"]
+          pkg = f"artifacts/nuget/dotnet-piping-server.{version}.nupkg"
+          z = zipfile.ZipFile(pkg)
+          names = z.namelist()
+          assert not any(n.startswith("tools/net") for n in names), \
+              f"{pkg} contains implementation files, so it is not a pointer package: {names}"
+          root = ET.fromstring(z.read("tools/any/any/DotnetToolSettings.xml"))
+          commands = root.findall("./Commands/Command")
+          assert len(commands) == 1 and commands[0].get("Name") == "piping-server", \
+              f"unexpected Commands in {pkg}"
+          assert commands[0].get("EntryPoint") is None, \
+              f"{pkg} has an EntryPoint, so it is not a pointer package"
+          pointed = {e.get("RuntimeIdentifier"): e.get("Id")
+                     for e in root.findall("./RuntimeIdentifierPackages/RuntimeIdentifierPackage")}
+          expected = {rid: f"dotnet-piping-server.{rid}"
+                      for rid in ("win-x64", "linux-x64", "osx-x64", "osx-arm64", "any")}
+          assert pointed == expected, f"pointer mismatch in {pkg}: {pointed}"
+          print(f"Verified pointer package {pkg}")
+          PY
 
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@v4
@@ -134,9 +171,179 @@ jobs:
           path: artifacts/nuget/*
           if-no-files-found: error
 
+  # RID-specific tool packages, each packed on its own OS (Native AOT
+  # cannot cross-compile between operating systems). The portable
+  # `any` package is framework-dependent, so it is the one RID pack
+  # that must not be Native AOT (PublishAot is unconditional in the
+  # csproj; see the comment there). Like the build job, this runs
+  # repository code and gets no publishing credentials.
+  build-aot:
+    name: build-aot-${{ matrix.rid }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: macos-latest
+            rid: osx-x64
+          - os: macos-latest
+            rid: osx-arm64
+          - os: ubuntu-latest
+            rid: any
+    env:
+      RELEASE_TAG: ${{ needs.build.outputs.tag }}
+      PACKAGE_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ format('refs/tags/{0}', needs.build.outputs.tag) }}
+          persist-credentials: false
+
+      # .NET 10 only, matching build.yml: without a global.json SDK
+      # pin, installing 11.0.x as well would make the AOT pack use the
+      # newer ILCompiler/PackTool than CI verified. (11.0.x is only
+      # needed for `dotnet package stage push` in the publish job.)
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      # Native AOT pack needs a C toolchain on Linux.
+      - name: Install AOT dependencies
+        if: matrix.rid == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang zlib1g-dev
+
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          extra=()
+          if [ "${{ matrix.rid }}" = "any" ]; then
+            extra=(-p:PublishAot=false)
+          fi
+          dotnet pack src/dotnet-piping-server/dotnet-piping-server.csproj \
+            -r "${{ matrix.rid }}" -c Release -o artifacts/nuget \
+            "-p:Version=${PACKAGE_VERSION}" -p:ContinuousIntegrationBuild=true \
+            ${extra[@]+"${extra[@]}"}
+          ls -l artifacts/nuget
+          expected="dotnet-piping-server.${{ matrix.rid }}.${PACKAGE_VERSION}.nupkg"
+          if [ ! -f "artifacts/nuget/$expected" ]; then
+            echo "::error::Expected package artifacts/nuget/$expected is missing"
+            exit 1
+          fi
+          count=$(find artifacts/nuget -type f | wc -l)
+          if [ "$count" -ne 1 ]; then
+            echo "::error::Expected exactly 1 file in artifacts/nuget, found $count"
+            exit 1
+          fi
+
+      # Verify the packaged contents (not the intermediate publish
+      # directory) and extract the standalone executable for the
+      # GitHub Release, byte-identical to what `dotnet tool install`
+      # would unpack. Extraction and attestation happen here, in the
+      # build job, so the publish job needs no attestations: write.
+      - name: Verify package and extract executable
+        shell: bash
+        env:
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, zipfile
+          rid = os.environ["RID"]
+          version = os.environ["PACKAGE_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          pkg = f"artifacts/nuget/dotnet-piping-server.{rid}.{version}.nupkg"
+          z = zipfile.ZipFile(pkg)
+          names = z.namelist()
+          print("\n".join(names))
+          if rid == "any":
+              entry = "tools/net10.0/any/dotnet-piping-server.dll"
+              assert entry in names, f"{entry} missing from {pkg}"
+              os.makedirs("artifacts/smoke", exist_ok=True)
+              for name in names:
+                  if name.startswith("tools/net10.0/any/") and not name.endswith("/"):
+                      dest = os.path.join("artifacts/smoke", os.path.basename(name))
+                      open(dest, "wb").write(z.read(name))
+          else:
+              ext = ".exe" if rid == "win-x64" else ""
+              entry = f"tools/any/{rid}/dotnet-piping-server{ext}"
+              assert entry in names, f"{entry} missing from {pkg}"
+              bad = [n for n in names
+                     if n.endswith((".pdb", ".dbg", ".dwarf")) or ".dSYM/" in n]
+              assert not bad, f"symbol files leaked into {pkg}: {bad}"
+              os.makedirs("artifacts/executables", exist_ok=True)
+              dest = f"artifacts/executables/piping-server-{tag}-{rid}{ext}"
+              data = z.read(entry)
+              assert data, f"extracted executable is empty: {dest}"
+              open(dest, "wb").write(data)
+              os.chmod(dest, 0o755)
+              print(f"Extracted {dest}")
+          PY
+          ls -l artifacts/executables artifacts/smoke 2>/dev/null || true
+
+      # Run the packaged executable where the runner can execute it.
+      # osx-x64 is packed on an arm64 runner, so check its
+      # architecture instead; the other RIDs run natively. Strip CR:
+      # Windows Console.WriteLine ends with CRLF and $(...) only
+      # removes the LF.
+      - name: Smoke test executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.rid }}" = "any" ]; then
+            version=$(dotnet artifacts/smoke/dotnet-piping-server.dll --version | tr -d '\r')
+          elif [ "${{ matrix.rid }}" = "osx-x64" ]; then
+            file "artifacts/executables/piping-server-${RELEASE_TAG}-osx-x64"
+            file "artifacts/executables/piping-server-${RELEASE_TAG}-osx-x64" | grep -q 'x86_64'
+            exit 0
+          elif [ "${{ matrix.rid }}" = "win-x64" ]; then
+            version=$("artifacts/executables/piping-server-${RELEASE_TAG}-win-x64.exe" --version | tr -d '\r')
+          else
+            version=$("artifacts/executables/piping-server-${RELEASE_TAG}-${{ matrix.rid }}" --version | tr -d '\r')
+          fi
+          echo "smoke version: $version"
+          if [ "$version" != "$PACKAGE_VERSION" ]; then
+            echo "::error::Expected version $PACKAGE_VERSION, got: $version"
+            exit 1
+          fi
+
+      - name: Attest Build Provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            artifacts/nuget/*.nupkg
+            ${{ matrix.rid != 'any' && 'artifacts/executables/*' || '' }}
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: nupkg-${{ matrix.rid }}
+          path: artifacts/nuget/*
+          if-no-files-found: error
+
+      - name: Upload standalone executable
+        if: matrix.rid != 'any'
+        uses: actions/upload-artifact@v7
+        with:
+          name: executable-${{ matrix.rid }}
+          path: artifacts/executables/*
+          if-no-files-found: error
+
   publish:
     name: publish-packages-and-release
-    needs: build
+    needs: [build, build-aot]
     runs-on: ubuntu-latest
     # Must match the Environment in the nuget.org Trusted Publishing
     # policy for this repository (workflow file release.yml).
@@ -166,6 +373,95 @@ jobs:
           name: nuget-packages
           path: artifacts/nuget
 
+      - name: Download RID packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nupkg-*
+          path: artifacts/nuget
+          merge-multiple: true
+
+      - name: Download standalone executables
+        uses: actions/download-artifact@v8
+        with:
+          pattern: executable-*
+          path: artifacts/executables
+          merge-multiple: true
+
+      # Fail before staging unless the collected set is exactly the
+      # library (+snupkg), the pointer package and every RID package
+      # the pointer names, all at the tag version. A missing RID
+      # package would make installing on that RID fail rather than
+      # fall back to `any`.
+      - name: Verify package set
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -l artifacts/nuget
+          for expected in \
+            "PipingServer.AspNetCore.${PACKAGE_VERSION}.nupkg" \
+            "PipingServer.AspNetCore.${PACKAGE_VERSION}.snupkg" \
+            "dotnet-piping-server.${PACKAGE_VERSION}.nupkg" \
+            "dotnet-piping-server.win-x64.${PACKAGE_VERSION}.nupkg" \
+            "dotnet-piping-server.linux-x64.${PACKAGE_VERSION}.nupkg" \
+            "dotnet-piping-server.osx-x64.${PACKAGE_VERSION}.nupkg" \
+            "dotnet-piping-server.osx-arm64.${PACKAGE_VERSION}.nupkg" \
+            "dotnet-piping-server.any.${PACKAGE_VERSION}.nupkg"; do
+            if [ ! -f "artifacts/nuget/$expected" ]; then
+              echo "::error::Expected package artifacts/nuget/$expected is missing"
+              exit 1
+            fi
+          done
+          count=$(find artifacts/nuget -type f | wc -l)
+          if [ "$count" -ne 8 ]; then
+            echo "::error::Expected exactly 8 files in artifacts/nuget, found $count"
+            exit 1
+          fi
+          ls -l artifacts/executables
+          for expected in \
+            "piping-server-${RELEASE_TAG}-win-x64.exe" \
+            "piping-server-${RELEASE_TAG}-linux-x64" \
+            "piping-server-${RELEASE_TAG}-osx-x64" \
+            "piping-server-${RELEASE_TAG}-osx-arm64"; do
+            if [ ! -s "artifacts/executables/$expected" ]; then
+              echo "::error::Expected executable artifacts/executables/$expected is missing or empty"
+              exit 1
+            fi
+          done
+          count=$(find artifacts/executables -type f | wc -l)
+          if [ "$count" -ne 4 ]; then
+            echo "::error::Expected exactly 4 files in artifacts/executables, found $count"
+            exit 1
+          fi
+          python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET, zipfile
+          version = os.environ["PACKAGE_VERSION"]
+          pointer = f"artifacts/nuget/dotnet-piping-server.{version}.nupkg"
+          z = zipfile.ZipFile(pointer)
+          root = ET.fromstring(z.read("tools/any/any/DotnetToolSettings.xml"))
+          commands = root.findall("./Commands/Command")
+          assert len(commands) == 1 and commands[0].get("EntryPoint") is None, \
+              f"{pointer} is not a pointer package"
+          pointed = {e.get("RuntimeIdentifier"): e.get("Id")
+                     for e in root.findall("./RuntimeIdentifierPackages/RuntimeIdentifierPackage")}
+          expected = {rid: f"dotnet-piping-server.{rid}"
+                      for rid in ("win-x64", "linux-x64", "osx-x64", "osx-arm64", "any")}
+          assert pointed == expected, f"pointer mismatch in {pointer}: {pointed}"
+          for rid in ("win-x64", "linux-x64", "osx-x64", "osx-arm64"):
+              pkg = f"artifacts/nuget/dotnet-piping-server.{rid}.{version}.nupkg"
+              names = zipfile.ZipFile(pkg).namelist()
+              ext = ".exe" if rid == "win-x64" else ""
+              assert f"tools/any/{rid}/dotnet-piping-server{ext}" in names, \
+                  f"executable missing from {pkg}: {names}"
+              bad = [n for n in names
+                     if n.endswith((".pdb", ".dbg", ".dwarf")) or ".dSYM/" in n]
+              assert not bad, f"symbol files leaked into {pkg}: {bad}"
+          any_pkg = f"artifacts/nuget/dotnet-piping-server.any.{version}.nupkg"
+          any_names = zipfile.ZipFile(any_pkg).namelist()
+          assert "tools/net10.0/any/dotnet-piping-server.dll" in any_names, \
+              f"portable dll missing from {any_pkg}: {any_names}"
+          print("Verified pointer, RID and any package contents")
+          PY
+
       # `dotnet package stage push` needs the .NET 11 SDK (the packages
       # themselves target net10.0 and were built in the build job).
       - name: Setup .NET
@@ -182,23 +478,31 @@ jobs:
         with:
           user: ${{ vars.NUGET_USER || secrets.NUGET_USER }}
 
-      # Stage (not publish) both packages as one group; a human promotes
-      # the group on nuget.org after checking it. The library's .snupkg
-      # sibling is picked up automatically; the tool package has none.
+      # Stage (not publish) all packages as one group; a human promotes
+      # the group on nuget.org after checking it. Order: RID packages
+      # first (no symbols; native binaries have no valid snupkg), then
+      # the portable `any` package, then the pointer package (so every
+      # package it points at is already in the group), then the
+      # library (its .snupkg sibling is picked up automatically).
       - name: Stage packages to NuGet.org
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
-          for pkg in \
-            "artifacts/nuget/PipingServer.AspNetCore.${PACKAGE_VERSION}.nupkg" \
-            "artifacts/nuget/dotnet-piping-server.${PACKAGE_VERSION}.nupkg"; do
-            dotnet package stage push "$pkg" \
+          stage() {
+            dotnet package stage push "$1" \
               --api-key "$NUGET_API_KEY" \
               --source https://api.nuget.org/v3/index.json \
-              --group "pipingserver-${RELEASE_TAG}"
+              --group "pipingserver-${RELEASE_TAG}" \
+              "${@:2}"
+          }
+          for rid in win-x64 linux-x64 osx-x64 osx-arm64; do
+            stage "artifacts/nuget/dotnet-piping-server.${rid}.${PACKAGE_VERSION}.nupkg" --no-symbols
           done
+          stage "artifacts/nuget/dotnet-piping-server.any.${PACKAGE_VERSION}.nupkg"
+          stage "artifacts/nuget/dotnet-piping-server.${PACKAGE_VERSION}.nupkg" --no-symbols
+          stage "artifacts/nuget/PipingServer.AspNetCore.${PACKAGE_VERSION}.nupkg"
 
       # Artifact metadata is supplementary information: a registration
       # failure must not block the release (reaching NuGet staging is
@@ -219,7 +523,7 @@ jobs:
                 continue
                 ;;
             esac
-            # The two package IDs and the version are known exactly, so
+            # The package IDs and the version are known exactly, so
             # strip the known version suffix instead of parsing SemVer
             # out of the file name (a greedy parse mis-splits prerelease
             # versions like 1.0.0-preview.1.2.3).
@@ -227,7 +531,7 @@ jobs:
             package_id="${filename%.${PACKAGE_VERSION}}"
             version="$PACKAGE_VERSION"
             case "$package_id" in
-              PipingServer.AspNetCore|dotnet-piping-server) ;;
+              PipingServer.AspNetCore|dotnet-piping-server|dotnet-piping-server.win-x64|dotnet-piping-server.linux-x64|dotnet-piping-server.osx-x64|dotnet-piping-server.osx-arm64|dotnet-piping-server.any) ;;
               *)
                 echo "::warning::Unexpected package file ${pkg}; skipping storage record."
                 failures=$((failures + 1))
@@ -290,7 +594,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          assets=(artifacts/nuget/*.nupkg artifacts/nuget/*.snupkg)
+          assets=(artifacts/nuget/*.nupkg artifacts/nuget/*.snupkg artifacts/executables/*)
           extra_args=()
           if [[ "$RELEASE_TAG" == *-* ]]; then
             extra_args+=(--prerelease)

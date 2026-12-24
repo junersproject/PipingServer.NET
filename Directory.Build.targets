@@ -1,8 +1,20 @@
 <Project>
+  <!-- Deterministic source paths for non-Debug builds. This lives in
+       Directory.Build.targets (not .props) because $(Configuration)
+       is only resolved by then: implicit Debug builds evaluate
+       .props with an empty Configuration, which made PathMap
+       rewrite PDB source paths and silently broke coverage
+       collection. Coverage is measured in Debug. -->
+  <PropertyGroup Condition="'$(Configuration)' != 'Debug'">
+    <DeterministicSourceRoot>/_/</DeterministicSourceRoot>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)'))</RepoRoot>
+    <PathMap>$(RepoRoot)=$(DeterministicSourceRoot)</PathMap>
+    <EnableSourceLink>true</EnableSourceLink>
+  </PropertyGroup>
   <!-- Central package versions. Only packages referenced by a project are listed here. -->
   <ItemGroup>
+    <PackageReference Update="Microsoft.Testing.Extensions.CodeCoverage" Version="18.12.0" />
     <PackageReference Update="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
-    <PackageReference Update="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Update="MSTest.TestAdapter" Version="4.5.3" />
     <PackageReference Update="MSTest.TestFramework" Version="4.5.3" />
   </ItemGroup>

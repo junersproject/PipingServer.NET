@@ -30,7 +30,7 @@ namespace PipingServer.AspNetCore
         internal static string DefaultVersion(string? informational)
         {
             if (string.IsNullOrEmpty(informational))
-                return "1.0.0-alpha.4";
+                return "1.0.0";
             var plus = informational.IndexOf('+');
             return plus >= 0 ? informational.Substring(0, plus) : informational;
         }

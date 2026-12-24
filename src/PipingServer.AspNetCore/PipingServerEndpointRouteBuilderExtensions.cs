@@ -1,10 +1,9 @@
 ﻿using System;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using PipingServer.AspNetCore.Internal;
 
-namespace PipingServer.AspNetCore
+namespace Microsoft.AspNetCore.Builder
 {
     /// <summary>
     /// Endpoint mapping for the piping server.

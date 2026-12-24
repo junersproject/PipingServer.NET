@@ -1,9 +1,9 @@
 ﻿using System;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using PipingServer.AspNetCore;
 using PipingServer.AspNetCore.Internal;
 
-namespace PipingServer.AspNetCore
+namespace Microsoft.Extensions.DependencyInjection
 {
     /// <summary>
     /// Service registration for the piping server.

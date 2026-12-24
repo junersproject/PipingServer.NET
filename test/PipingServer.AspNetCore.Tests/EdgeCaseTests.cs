@@ -12,6 +12,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -81,8 +82,8 @@ namespace PipingServer.AspNetCore.Tests
         [TestMethod]
         public void OptionsDefaultVersionParsing()
         {
-            Assert.AreEqual("1.0.0-alpha.3", PipingServerOptions.DefaultVersion(null));
-            Assert.AreEqual("1.0.0-alpha.3", PipingServerOptions.DefaultVersion(string.Empty));
+            Assert.AreEqual("1.0.0-alpha.4", PipingServerOptions.DefaultVersion(null));
+            Assert.AreEqual("1.0.0-alpha.4", PipingServerOptions.DefaultVersion(string.Empty));
             Assert.AreEqual("2.0.0", PipingServerOptions.DefaultVersion("2.0.0"));
             Assert.AreEqual("2.0.0", PipingServerOptions.DefaultVersion("2.0.0+abc123"));
             Assert.AreEqual(new PipingServerOptions().Version,

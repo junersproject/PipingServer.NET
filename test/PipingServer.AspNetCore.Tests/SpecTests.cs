@@ -24,7 +24,7 @@ namespace PipingServer.AspNetCore.Tests
             Assert.AreEqual("*", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
             var body = await TestUtil.ReadStringAsync(response, source.Token);
             StringAssert.EndsWith(body, "\n");
-            Assert.AreEqual("1.0.0-alpha.1\n", body);
+            Assert.AreEqual("1.0.0-alpha.2\n", body);
         }
 
         [TestMethod]
@@ -37,7 +37,7 @@ namespace PipingServer.AspNetCore.Tests
             Assert.AreEqual("text/plain", response.Content.Headers.ContentType?.MediaType);
             Assert.AreEqual("*", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
             var body = await TestUtil.ReadStringAsync(response, source.Token);
-            StringAssert.StartsWith(body, "Help for Piping Server 1.0.0-alpha.1\n");
+            StringAssert.StartsWith(body, "Help for Piping Server 1.0.0-alpha.2\n");
             StringAssert.Contains(body, "curl http://localhost/mypath");
             StringAssert.Contains(body, "curl -T myfile http://localhost/mypath");
         }
@@ -244,6 +244,30 @@ namespace PipingServer.AspNetCore.Tests
                 Assert.AreEqual("*",
                     receiverResponse.Headers.GetValues("Access-Control-Allow-Origin").Single());
                 Assert.AreEqual("none", receiverResponse.Headers.GetValues("X-Robots-Tag").Single());
+            }
+        }
+
+        [TestMethod]
+        public async Task AbsentForwardedHeadersAreOmittedAsync()
+        {
+            await using var app = await TestApp.CreateAsync();
+            using var source = TestUtil.Timeout();
+            // No Content-Type, Content-Disposition, or X-Piping on the
+            // sender: the receiver must not get empty stand-ins for them.
+            var content = new ByteArrayContent(Encoding.UTF8.GetBytes("hello"));
+            var (_, receiverResponse, receiver) = await TestUtil.TransferAsync(
+                app.Client, "/no-headers", content, source.Token);
+            using (receiverResponse)
+            {
+                Assert.AreEqual("hello", receiver);
+                Assert.AreEqual(5L, receiverResponse.Content.Headers.ContentLength);
+                Assert.IsNull(receiverResponse.Content.Headers.ContentType);
+                Assert.IsNull(receiverResponse.Content.Headers.ContentDisposition);
+                Assert.IsFalse(receiverResponse.Content.Headers.Contains("Content-Type"));
+                Assert.IsFalse(receiverResponse.Content.Headers.Contains("Content-Disposition"));
+                Assert.IsFalse(receiverResponse.Headers.Contains("X-Piping"));
+                Assert.IsFalse(
+                    receiverResponse.Headers.Contains("Access-Control-Expose-Headers"));
             }
         }
 

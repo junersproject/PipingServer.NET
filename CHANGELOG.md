@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `Dockerfile` now publishes the Native AOT executable and runs
+  it on the `runtime-deps` base image instead of shipping the
+  framework-dependent build on the ASP.NET Core runtime image, so
+  the image is much smaller and starts faster. Restore is a separate
+  cached layer, `linux/amd64` and `linux/arm64` builds are
+  supported, and CI builds and smoke-tests the image.
+
 ### Fixed
 
 - `dotnet-piping-server` no longer watches `appsettings.json` for

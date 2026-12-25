@@ -145,11 +145,25 @@ namespace PipingServer.AspNetCore.Tests
         public async Task SlowReceiverBackpressuresSenderOverHttpAsync()
         {
             await using var app = await TestApp.CreateAsync(useKestrel: true);
-            using var source = TestUtil.Timeout(30);
-            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var firstChunk = new byte[32 * 1024 * 1024];
-            Array.Fill(firstChunk, (byte)1);
-            var content = new LargeGatedContent(firstChunk, gate.Task);
+            using var source = TestUtil.Timeout(60);
+            // The test token above is the only timeout that should fire;
+            // HttpClient's 100s default must not cut in first.
+            app.Client.Timeout = Timeout.InfiniteTimeSpan;
+            // The sender keeps writing the same 256 KiB chunk, up to a logical
+            // total far beyond what every buffer on the path (HttpClient and
+            // Kestrel pipes, kernel socket buffers on both sides) can absorb
+            // at once. A fixed amount is not enough to prove backpressure:
+            // on Windows loopback the buffers absorbed a whole 32 MiB write
+            // while the slow receiver was not reading, which made the
+            // previous version of this test flaky. Instead, observe the
+            // sender's progress: with working backpressure it must stop
+            // advancing long before the total is written, however large the
+            // buffers happen to be; without it, the sender would write the
+            // total (or the server would have to buffer it in memory).
+            const int chunkSize = 256 * 1024;
+            const int chunkCount = 2048;
+            const long totalBytes = (long)chunkSize * chunkCount;
+            var content = new RepeatedChunkContent(chunkSize, chunkCount);
             var sender = Task.Run(async () =>
             {
                 using var request = new HttpRequestMessage(HttpMethod.Put, "/backpressure?n=2");
@@ -159,29 +173,63 @@ namespace PipingServer.AspNetCore.Tests
                 return await TestUtil.ReadStringAsync(response, source.Token);
             }, source.Token);
             // Fast receiver drains continuously.
+            var fastReceived = new long[1];
             var fast = Task.Run(async () =>
             {
                 using var response = await app.Client.GetAsync(
                     "/backpressure?n=2", HttpCompletionOption.ResponseHeadersRead, source.Token);
                 await using var stream = await response.Content.ReadAsStreamAsync(source.Token);
                 var buffer = new byte[64 * 1024];
-                long total = 0;
                 int read;
                 while ((read = await stream.ReadAsync(buffer, source.Token)) > 0)
-                    total += read;
-                return total;
+                    Interlocked.Add(ref fastReceived[0], read);
+                return Interlocked.Read(ref fastReceived[0]);
             }, source.Token);
             // Slow receiver takes the headers and then does not read.
             using var slowResponse = await app.Client.GetAsync(
                 "/backpressure?n=2", HttpCompletionOption.ResponseHeadersRead, source.Token);
             await Assert.That(slowResponse.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            // The sender upload must stall: the server may not advance past
-            // what the slow receiver has accepted.
-            var firstWrite = await Task.WhenAny(
-                content.FirstWriteCompleted, Task.Delay(TimeSpan.FromSeconds(2), source.Token));
-            await Assert.That(firstWrite)
-                .IsNotSameReferenceAs(content.FirstWriteCompleted)
-                .Because("Sender upload completed despite the slow receiver not reading.");
+            // Wait until the sender's progress stalls: no chunk written for
+            // a whole quiescence window, after data has demonstrably flowed
+            // (chunks written, the fast receiver receiving). The
+            // window is long enough that an ordinary scheduling pause does
+            // not look like a stall, and the sender task must still be
+            // running, so a faulted or finished upload cannot pass either.
+            var lastWritten = 0L;
+            var lastProgressTick = Environment.TickCount64;
+            while (true)
+            {
+                // Surface an early fault/completion immediately instead of
+                // waiting out the quiescence window or the test timeout.
+                if (sender.IsCompleted)
+                    await sender;
+                if (fast.IsCompleted)
+                    await fast;
+                var written = content.BytesWritten;
+                await Assert.That(written < totalBytes).IsTrue()
+                    .Because("Sender upload completed despite the slow receiver not reading.");
+                if (written != lastWritten)
+                {
+                    lastWritten = written;
+                    lastProgressTick = Environment.TickCount64;
+                }
+                else if (written > 0 &&
+                         Interlocked.Read(ref fastReceived[0]) > 0 &&
+                         Environment.TickCount64 - lastProgressTick >= 5000)
+                {
+                    break;
+                }
+                await Task.Delay(100, source.Token);
+            }
+            await Assert.That(sender.IsCompleted).IsFalse()
+                .Because("Sender finished while the slow receiver was not reading.");
+            await Assert.That(Interlocked.Read(ref fastReceived[0]) < totalBytes).IsTrue()
+                .Because("Fast receiver got the whole body despite the slow receiver not reading.");
+            // The stall is proven; there is no need to move the remaining
+            // logical total. Let the sender finish after a few more chunks
+            // once draining resumes, and verify the exact byte counts.
+            var writtenAtStall = content.BytesWritten;
+            content.StopAfter(writtenAtStall + 16L * chunkSize);
             // Let the slow receiver drain; the upload then proceeds.
             var slow = Task.Run(async () =>
             {
@@ -193,27 +241,34 @@ namespace PipingServer.AspNetCore.Tests
                     total += read;
                 return total;
             }, source.Token);
-            await content.FirstWriteCompleted.WaitAsync(source.Token);
-            gate.SetResult();
-            await Assert.That(await fast).IsEqualTo((long)firstChunk.Length + 4);
-            await Assert.That(await slow).IsEqualTo((long)firstChunk.Length + 4);
-            await Assert.That(await sender).Contains("[INFO] Sent successfully!\n");
+            var senderBody = await sender;
+            await Assert.That(content.BytesWritten > writtenAtStall).IsTrue()
+                .Because("Sender did not resume after the slow receiver started draining.");
+            await Assert.That(await fast).IsEqualTo(content.BytesWritten);
+            await Assert.That(await slow).IsEqualTo(content.BytesWritten);
+            await Assert.That(senderBody).Contains("[INFO] Sent successfully!\n");
         }
 
-        sealed class LargeGatedContent : HttpContent
+        // Writes the same chunk repeatedly, counting completed writes, so a
+        // huge logical body needs only one chunk of memory.
+        sealed class RepeatedChunkContent : HttpContent
         {
-            readonly byte[] first;
-            readonly Task gate;
-            readonly TaskCompletionSource firstWriteCompleted =
-                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            readonly byte[] chunk;
+            readonly int chunkCount;
+            long bytesWritten;
+            long stopAfter = long.MaxValue;
 
-            public LargeGatedContent(byte[] first, Task gate)
+            public RepeatedChunkContent(int chunkSize, int chunkCount)
             {
-                this.first = first;
-                this.gate = gate;
+                chunk = new byte[chunkSize];
+                Array.Fill(chunk, (byte)1);
+                this.chunkCount = chunkCount;
             }
 
-            public Task FirstWriteCompleted => firstWriteCompleted.Task;
+            public long BytesWritten => Interlocked.Read(ref bytesWritten);
+
+            // Finish the body once at least this many bytes are written.
+            public void StopAfter(long limit) => Interlocked.Exchange(ref stopAfter, limit);
 
             protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
                 => await SerializeToStreamAsync(stream, context, CancellationToken.None);
@@ -221,11 +276,12 @@ namespace PipingServer.AspNetCore.Tests
             protected override async Task SerializeToStreamAsync(
                 Stream stream, TransportContext? context, CancellationToken cancellationToken)
             {
-                await stream.WriteAsync(first, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
-                firstWriteCompleted.TrySetResult();
-                await gate.WaitAsync(cancellationToken);
-                await stream.WriteAsync(Encoding.UTF8.GetBytes("tail"), cancellationToken);
+                for (var i = 0; i < chunkCount && BytesWritten < Interlocked.Read(ref stopAfter); i++)
+                {
+                    await stream.WriteAsync(chunk, cancellationToken);
+                    await stream.FlushAsync(cancellationToken);
+                    Interlocked.Add(ref bytesWritten, chunk.Length);
+                }
             }
 
             protected override bool TryComputeLength(out long length)

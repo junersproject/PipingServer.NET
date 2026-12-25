@@ -3,11 +3,9 @@
 # Native AOT build. The tool is AOT-compatible (PublishAot is set in
 # the project), so the final image only needs the native runtime
 # dependencies, not the .NET / ASP.NET Core runtime.
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
-# Native AOT linking needs a C toolchain on Linux (same as CI).
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends clang zlib1g-dev \
-    && rm -rf /var/lib/apt/lists/*
+# The -aot SDK variant carries the C toolchain Native AOT linking
+# needs on Linux, so no apt layer is required.
+FROM mcr.microsoft.com/dotnet/sdk:10.0-aot AS build
 WORKDIR /src
 
 # Restore layer: only the files that affect restore, so source-only
@@ -17,10 +15,10 @@ WORKDIR /src
 # produces an arm64 image (emulated unless an arm64 builder is used).
 ARG TARGETARCH
 COPY Directory.Build.props Directory.Build.targets ./
-COPY src/Directory.Build.props src/
+COPY src/Directory.Build.props src/Directory.Build.targets src/
 COPY src/PipingServer.AspNetCore/PipingServer.AspNetCore.csproj src/PipingServer.AspNetCore/
 COPY src/dotnet-piping-server/dotnet-piping-server.csproj src/dotnet-piping-server/
-RUN --mount=type=cache,target=/root/.nuget/packages \
+RUN --mount=type=cache,target=/root/.nuget/packages,sharing=locked \
     case "$TARGETARCH" in \
       amd64) RID=linux-x64 ;; \
       arm64) RID=linux-arm64 ;; \
@@ -30,7 +28,7 @@ RUN --mount=type=cache,target=/root/.nuget/packages \
 
 COPY CHANGELOG.md ./
 COPY src/ src/
-RUN --mount=type=cache,target=/root/.nuget/packages \
+RUN --mount=type=cache,target=/root/.nuget/packages,sharing=locked \
     case "$TARGETARCH" in \
       amd64) RID=linux-x64 ;; \
       arm64) RID=linux-arm64 ;; \
@@ -46,4 +44,4 @@ WORKDIR /app
 COPY --from=build /app/dotnet-piping-server ./
 USER $APP_UID
 EXPOSE 8080
-ENTRYPOINT ["./dotnet-piping-server"]
+ENTRYPOINT ["/app/dotnet-piping-server"]

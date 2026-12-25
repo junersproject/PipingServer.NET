@@ -462,5 +462,244 @@ namespace PipingServer.AspNetCore.Tests
                 directory.Delete(recursive: true);
             }
         }
+
+        // A fullchain PEM as a real deployment would have it: a leaf
+        // for 127.0.0.1/localhost signed by an intermediate, written
+        // leaf first, then the intermediate. The root that signed
+        // the intermediate is not written to the file. (The
+        // intermediate must not be self-signed: TLS stacks omit
+        // self-signed roots from the presented chain.)
+        static (string Crt, string Key, X509Certificate2 Leaf, X509Certificate2 Intermediate)
+            CreateFullchainFiles(string directory)
+        {
+            X509Certificate2? root = null;
+            X509Certificate2? intermediate = null;
+            X509Certificate2? leaf = null;
+            try
+            {
+                using var rootRsa = RSA.Create(2048);
+                var rootRequest = new CertificateRequest(
+                    "CN=root", rootRsa,
+                    HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                rootRequest.CertificateExtensions.Add(
+                    new X509BasicConstraintsExtension(true, true, 1, true));
+                rootRequest.CertificateExtensions.Add(
+                    new X509KeyUsageExtension(
+                        X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
+                        true));
+                rootRequest.CertificateExtensions.Add(
+                    new X509SubjectKeyIdentifierExtension(rootRequest.PublicKey, false));
+                root = rootRequest.CreateSelfSigned(
+                    DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+                using var intermediateRsa = RSA.Create(2048);
+                var intermediateRequest = new CertificateRequest(
+                    "CN=intermediate", intermediateRsa,
+                    HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                intermediateRequest.CertificateExtensions.Add(
+                    new X509BasicConstraintsExtension(true, true, 0, true));
+                intermediateRequest.CertificateExtensions.Add(
+                    new X509KeyUsageExtension(
+                        X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
+                        true));
+                intermediateRequest.CertificateExtensions.Add(
+                    new X509SubjectKeyIdentifierExtension(
+                        intermediateRequest.PublicKey, false));
+                using var intermediateWithoutKey = intermediateRequest.Create(
+                    root,
+                    DateTimeOffset.UtcNow.AddHours(-12), DateTimeOffset.UtcNow.AddHours(12),
+                    Guid.NewGuid().ToByteArray());
+                intermediate = intermediateWithoutKey.CopyWithPrivateKey(intermediateRsa);
+
+                using var leafRsa = RSA.Create(2048);
+                var leafRequest = new CertificateRequest(
+                    "CN=localhost", leafRsa,
+                    HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                leafRequest.CertificateExtensions.Add(
+                    new X509BasicConstraintsExtension(false, false, 0, false));
+                leafRequest.CertificateExtensions.Add(
+                    new X509KeyUsageExtension(
+                        X509KeyUsageFlags.DigitalSignature |
+                        X509KeyUsageFlags.KeyEncipherment, true));
+                leafRequest.CertificateExtensions.Add(
+                    new X509EnhancedKeyUsageExtension(
+                        new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") }, false));
+                var san = new SubjectAlternativeNameBuilder();
+                san.AddIpAddress(IPAddress.Loopback);
+                san.AddDnsName("localhost");
+                leafRequest.CertificateExtensions.Add(san.Build());
+                leaf = leafRequest.Create(
+                    intermediate,
+                    DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(12),
+                    Guid.NewGuid().ToByteArray());
+
+                var crt = Path.Combine(directory, "fullchain.pem");
+                var key = Path.Combine(directory, "key.pem");
+                File.WriteAllText(
+                    crt, leaf.ExportCertificatePem() + "\n" +
+                    intermediate.ExportCertificatePem());
+                File.WriteAllText(key, leafRsa.ExportPkcs8PrivateKeyPem());
+                return (crt, key, leaf, intermediate);
+            }
+            catch
+            {
+                leaf?.Dispose();
+                intermediate?.Dispose();
+                throw;
+            }
+            finally
+            {
+                root?.Dispose();
+            }
+        }
+
+        // On Windows, SslStreamCertificateContext inserts the
+        // server's intermediate into CurrentUser\CA so Schannel can
+        // find it, and never removes it; clean it up after the test.
+        static void RemoveIntermediateFromWindowsStore(X509Certificate2 intermediate)
+        {
+            if (!OperatingSystem.IsWindows())
+                return;
+            try
+            {
+                using var store = new X509Store(
+                    StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+                store.Open(OpenFlags.ReadWrite);
+                foreach (var cert in store.Certificates.Find(
+                             X509FindType.FindByThumbprint, intermediate.Thumbprint, false))
+                {
+                    store.Remove(cert);
+                    cert.Dispose();
+                }
+            }
+            catch (CryptographicException)
+            {
+                // Best effort only: removal can be denied (observed on
+                // the Windows CI runner), and a leftover intermediate
+                // in the store must not fail the handshake test.
+            }
+        }
+
+        // The listener-start tests above never complete a TLS
+        // handshake, so on Windows the Schannel path (persisted key
+        // storage plus the presented chain) went unexercised. This
+        // test performs a real handshake against a fullchain
+        // certificate on every OS: Schannel on Windows, OpenSSL /
+        // SecureTransport elsewhere. Dynamic ports only, so it can
+        // run in parallel.
+        [Test]
+        public async Task HttpsHandshakeServesVersionWithFullchainAsync()
+        {
+            var directory = Directory.CreateDirectory(
+                Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")));
+            try
+            {
+                var (crt, key, leaf, intermediate) =
+                    CreateFullchainFiles(directory.FullName);
+                using (leaf)
+                using (intermediate)
+                {
+                    using var source = TestUtil.Timeout(30);
+                    using var stop = CancellationTokenSource.CreateLinkedTokenSource(
+                        source.Token);
+                    var stderr = new StringWriter();
+                    var started = new TaskCompletionSource<WebApplication>(
+                        TaskCreationOptions.RunContinuationsAsynchronously);
+                    var run = Program.RunAsync(
+                        new[]
+                        {
+                            "--host", "127.0.0.1", "--http-port", "0",
+                            "--enable-https", "--https-port", "0",
+                            "--key-path", key, "--crt-path", crt,
+                        },
+                        new StringWriter(), stderr, stop.Token,
+                        app => started.TrySetResult(app));
+                    WebApplication? app = null;
+                    int? exit = null;
+                    try
+                    {
+                        // Race startup against the run task so a startup
+                        // failure surfaces immediately with its stderr
+                        // instead of hanging until the timeout.
+                        var completed = await Task.WhenAny(started.Task, run)
+                            .WaitAsync(source.Token);
+                        if (completed == run)
+                        {
+                            throw new InvalidOperationException(
+                                $"Server exited during startup with {await run}: " +
+                                stderr);
+                        }
+                        app = await started.Task;
+                        var httpsUrl = app.Urls.First(u => u.StartsWith(
+                            "https://127.0.0.1", StringComparison.Ordinal));
+                        string[] presented = Array.Empty<string>();
+                        using var handler = new HttpClientHandler
+                        {
+                            UseProxy = false,
+                            ServerCertificateCustomValidationCallback =
+                                (_, _, chain, _) =>
+                                {
+                                    Volatile.Write(ref presented,
+                                        chain?.ChainElements
+                                            .Select(e => e.Certificate.Thumbprint)
+                                            .ToArray() ?? Array.Empty<string>());
+                                    return true;
+                                },
+                        };
+                        using var client = new HttpClient(handler)
+                        {
+                            Timeout = Timeout.InfiniteTimeSpan,
+                        };
+                        using var response = await client.GetAsync(
+                            httpsUrl + "/version", source.Token);
+                        await Assert.That(response.StatusCode)
+                            .IsEqualTo(HttpStatusCode.OK);
+                        var body = await response.Content
+                            .ReadAsStringAsync(source.Token);
+                        await Assert.That(body)
+                            .IsEqualTo(new PipingServerOptions().Version + "\n");
+                        // The server must present the intermediate as
+                        // well as the leaf, not the leaf alone.
+                        // ChainElements is the client-built chain, whose
+                        // exact length can vary by platform, so assert
+                        // membership rather than an exact chain. (On
+                        // Windows the intermediate may also be found in
+                        // CurrentUser\CA, where the server context put
+                        // it; the handshake itself is the main check
+                        // there.)
+                        var chainThumbprints = Volatile.Read(ref presented);
+                        await Assert.That(chainThumbprints.Length >= 2).IsTrue()
+                            .Because(string.Join(',', chainThumbprints));
+                        await Assert.That(chainThumbprints[0])
+                            .IsEqualTo(leaf.Thumbprint);
+                        await Assert.That(chainThumbprints)
+                            .Contains(intermediate.Thumbprint);
+                    }
+                    finally
+                    {
+                        stop.Cancel();
+                        app?.Lifetime.StopApplication();
+                        try
+                        {
+                            using var shutdown = new CancellationTokenSource(
+                                TimeSpan.FromSeconds(10));
+                            exit = await run.WaitAsync(shutdown.Token);
+                        }
+                        catch
+                        {
+                            // Shutdown trouble must not mask the test
+                            // outcome; exit stays null and is asserted
+                            // below only on the normal path.
+                        }
+                        RemoveIntermediateFromWindowsStore(intermediate);
+                    }
+                    await Assert.That(exit).IsEqualTo(0);
+                }
+            }
+            finally
+            {
+                directory.Delete(recursive: true);
+            }
+        }
     }
 }

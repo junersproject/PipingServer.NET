@@ -69,7 +69,10 @@ piping-server --enable-https --https-port 8443 \
 A `Dockerfile` is included in the
 [repository](https://github.com/junersproject/PipingServer.NET)
 (`docker build -t piping-server .` then
-`docker run -p 8080:8080 piping-server`).
+`docker run -p 8080:8080 piping-server`). The image contains the
+Native AOT executable on the `runtime-deps` base (no .NET runtime),
+runs as a non-root user, and takes the same CLI options.
+`linux/amd64` and `linux/arm64` builds are supported.
 
 ## Embed in an ASP.NET Core app
 

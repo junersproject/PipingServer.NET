@@ -246,6 +246,43 @@ jobs:
         env:
           RID: ${{ matrix.rid }}
 
+  # The Dockerfile (Native AOT on runtime-deps) builds and serves.
+  # Separate job so it runs in parallel with the build matrix; not a
+  # required check, and the required build names are unchanged.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Build image
+        run: |
+          docker build -t piping-server:ci .
+          docker image inspect piping-server:ci --format 'image size: {{.Size}} bytes'
+          image_user=$(docker image inspect piping-server:ci --format '{{.Config.User}}')
+          echo "image user: $image_user"
+          test -n "$image_user" && test "$image_user" != "0" && test "$image_user" != "root"
+      - name: Smoke test container
+        run: |
+          set -euo pipefail
+          expected_version=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Directory.Build.props)
+          test -n "$expected_version"
+          docker run -d --name piping-server-ci -p 18081:8080 piping-server:ci
+          trap 'docker logs piping-server-ci || true; docker rm -f piping-server-ci || true' EXIT
+          for i in $(seq 1 50); do
+            if curl -fsS --max-time 5 http://127.0.0.1:18081/version; then break; fi
+            sleep 0.2
+          done
+          test "$(curl -fsS --max-time 5 http://127.0.0.1:18081/version)" = "$expected_version"
+          curl -fsS --max-time 15 http://127.0.0.1:18081/ci-docker -o received.txt &
+          receiver_pid=$!
+          sleep 1
+          printf 'hello-docker' | curl -fsS --max-time 15 -T - http://127.0.0.1:18081/ci-docker
+          wait "$receiver_pid"
+          test "$(cat received.txt)" = "hello-docker"
+          # CLI arguments pass through the entrypoint.
+          test "$(docker run --rm piping-server:ci --version)" = "$expected_version"
+
   # Sticky PR comment with the coverage table from the ubuntu leg.
   # Separate job so pull-requests: write is granted only here, and
   # always() so a failed gate still gets its comment. Fork PRs are

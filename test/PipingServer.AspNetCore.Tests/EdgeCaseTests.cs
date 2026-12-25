@@ -560,14 +560,23 @@ namespace PipingServer.AspNetCore.Tests
         {
             if (!OperatingSystem.IsWindows())
                 return;
-            using var store = new X509Store(
-                StoreName.CertificateAuthority, StoreLocation.CurrentUser);
-            store.Open(OpenFlags.ReadWrite);
-            foreach (var cert in store.Certificates.Find(
-                         X509FindType.FindByThumbprint, intermediate.Thumbprint, false))
+            try
             {
-                store.Remove(cert);
-                cert.Dispose();
+                using var store = new X509Store(
+                    StoreName.CertificateAuthority, StoreLocation.CurrentUser);
+                store.Open(OpenFlags.ReadWrite);
+                foreach (var cert in store.Certificates.Find(
+                             X509FindType.FindByThumbprint, intermediate.Thumbprint, false))
+                {
+                    store.Remove(cert);
+                    cert.Dispose();
+                }
+            }
+            catch (CryptographicException)
+            {
+                // Best effort only: removal can be denied (observed on
+                // the Windows CI runner), and a leftover intermediate
+                // in the store must not fail the handshake test.
             }
         }
 
